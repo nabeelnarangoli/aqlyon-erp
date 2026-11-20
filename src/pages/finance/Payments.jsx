@@ -1,14 +1,15 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Plus, Download, Wallet, ArrowDownLeft, ArrowUpRight, Scale } from 'lucide-react'
+import { Plus, Download, Wallet, ArrowDownLeft, ArrowUpRight, Scale, Pencil, Trash2, Undo2 } from 'lucide-react'
 import { supabase, q } from '../../lib/supabase'
 import { useAuth } from '../../lib/auth'
 import { useData, useLocal } from '../../lib/hooks'
 import { PAYMENT_METHODS } from '../../lib/constants'
 import { money, money2, date, monthStart, monthEnd, downloadCSV, todayISO } from '../../lib/format'
-import { PageHeader, Button, Stat, Select, ClientSelect, MemberSelect, Input, Loading, Empty, Badge, Tabs } from '../../components/ui'
+import { PageHeader, Button, Stat, Select, ClientSelect, MemberSelect, Input, Loading, Empty, Badge, Tabs, IconBtn, useToast, useAction } from '../../components/ui'
 import { PaymentModal } from './Invoices'
-import { WorkOrderView } from './Suppliers'
+import { WorkOrderView, SupplierPaymentModal } from './Suppliers'
+import { ExpenseModal } from './Expenses'
 import DateRange from '../../components/DateRange'
 
 export default function Payments() {
@@ -20,8 +21,11 @@ export default function Payments() {
   const [by, setBy] = useState('')
   const [adding, setAdding] = useState(false)
   const [bill, setBill] = useState(null)
-  const { member, team } = useAuth()
+  const { member, team, has } = useAuth()
   const nav = useNavigate()
+  const { confirm, toast } = useToast()
+  const [, run] = useAction()
+  const [fix, setFix] = useState(null)   // { kind: 'in' | 'sup' | 'exp', row, invoice?, bill? } — correcting an entry
   const { data, loading, reload } = useData(async () => {
     const [inc, out, exp, reimb] = await Promise.all([
       q(supabase.from('payments').select('*, invoices(number), clients(name)').gte('paid_on', from).lte('paid_on', to).order('paid_on', { ascending: false })),
@@ -71,14 +75,43 @@ export default function Payments() {
 
   const ledger = useMemo(() => {
     const rows = [
-      ...inc.map((p) => ({ id: p.id, d: p.paid_on, dir: 'in', kind: 'Customer payment', who: p.clients?.name, whoLink: p.client_id && `/clients/${p.client_id}`, ref: p.invoices?.number, refLink: p.invoice_id && `/finance/invoices/${p.invoice_id}`, method: p.method + (member(p.collected_by) ? ` · ${member(p.collected_by).full_name.split(' ')[0]}` : ''), note: p.reference, amt: Number(p.amount) })),
-      ...out.map((p) => ({ id: p.id, d: p.paid_on, dir: p.paid_by ? 'own' : 'out', own: p.paid_by && ownTag(p), kind: `Supplier · ${p.kind}`, who: p.suppliers?.name, whoLink: `/finance/suppliers/${p.supplier_id}`, forWho: custOf(p), ref: p.supplier_bills?.number, bill: p.supplier_bills?.id, method: p.method, note: p.reference, amt: Number(p.amount) })),
-      ...exp.map((e) => ({ id: e.id, d: e.spent_on, dir: e.paid_by ? 'own' : 'out', own: e.paid_by && ownTag(e), kind: `Expense · ${e.category}`, who: e.vendor, whoLink: e.supplier_id && `/finance/suppliers/${e.supplier_id}`, forWho: e.clients?.name, method: e.method, note: e.description, amt: Number(e.amount) })),
-      ...reimb.map((r) => ({ id: r.id, d: r.paid_on, dir: 'settle', kind: 'Repaid to founder / staff', who: member(r.person_id)?.full_name || 'Team member', whoLink: '/finance/expenses', method: r.method, note: r.reference || r.note, amt: Number(r.amount) }))
+      ...inc.map((p) => ({ src: 'in', rec: p, id: p.id, d: p.paid_on, dir: 'in', kind: 'Customer payment', who: p.clients?.name, whoLink: p.client_id && `/clients/${p.client_id}`, ref: p.invoices?.number, refLink: p.invoice_id && `/finance/invoices/${p.invoice_id}`, method: p.method + (member(p.collected_by) ? ` · ${member(p.collected_by).full_name.split(' ')[0]}` : ''), note: p.reference, amt: Number(p.amount) })),
+      ...out.map((p) => ({ src: 'sup', rec: p, id: p.id, d: p.paid_on, dir: p.paid_by ? 'own' : 'out', own: p.paid_by && ownTag(p), kind: `Supplier · ${p.kind}`, who: p.suppliers?.name, whoLink: `/finance/suppliers/${p.supplier_id}`, forWho: custOf(p), ref: p.supplier_bills?.number, bill: p.supplier_bills?.id, method: p.method, note: p.reference, amt: Number(p.amount) })),
+      ...exp.map((e) => ({ src: 'exp', rec: e, id: e.id, d: e.spent_on, dir: e.paid_by ? 'own' : 'out', own: e.paid_by && ownTag(e), kind: `Expense · ${e.category}`, who: e.vendor, whoLink: e.supplier_id && `/finance/suppliers/${e.supplier_id}`, forWho: e.clients?.name, method: e.method, note: e.description, amt: Number(e.amount) })),
+      ...reimb.map((r) => ({ src: 'settle', rec: r, id: r.id, d: r.paid_on, dir: 'settle', kind: 'Repaid to founder / staff', who: member(r.person_id)?.full_name || 'Team member', whoLink: '/finance/expenses', method: r.method, note: r.reference || r.note, amt: Number(r.amount) }))
     ].sort((a, b) => a.d.localeCompare(b.d) || (a.dir === 'in' ? -1 : 1))
     let bal = opening
     return rows.map((r) => ({ ...r, bal: (bal += r.dir === 'in' ? r.amt : r.dir === 'settle' ? 0 : -r.amt) })).reverse()
   }, [inc, out, exp, reimb, member, opening])
+
+  // correcting a mistake: open the same form the entry was made with, already filled in
+  const can = (src) => (src === 'in' ? has('payments.manage') : src === 'sup' ? has('suppliers.pay') : src === 'exp' ? has('expenses.manage') : has('expenses.manage', 'suppliers.pay'))
+  const editRow = (src, rec) => run(async () => {
+    if (src === 'in') {
+      const invoice = rec.invoice_id ? await q(supabase.from('v_invoice_status').select('*').eq('id', rec.invoice_id).single()) : null
+      setFix({ kind: 'in', row: rec, invoice })
+    } else if (src === 'sup') {
+      const bill = await q(supabase.from('supplier_bills').select('*, suppliers(name)').eq('id', rec.bill_id).single())
+      setFix({ kind: 'sup', row: rec, bill })
+    } else if (src === 'exp') setFix({ kind: 'exp', row: rec })
+  })
+  const delRow = async (src, rec) => {
+    if (src === 'settle') { nav('/finance/expenses'); return }
+    if (rec.reimbursement_id) { toast('This was paid personally and has already been repaid. Undo that repayment first (Expenses → Repay founder / staff → Undo repayment), then delete it.', 'error'); return }
+    const what = src === 'in' ? `the payment of ${money2(rec.amount)} from ${rec.clients?.name || 'the customer'}` : src === 'sup' ? `the payment of ${money2(rec.amount)} to ${rec.suppliers?.name || 'the supplier'}` : `the expense of ${money2(rec.amount)}${rec.vendor ? ` (${rec.vendor})` : ''}`
+    if (!(await confirm(`Delete ${what}? This can't be undone — you can record it again if needed.`, { danger: true, okText: 'Delete' }))) return
+    run(async () => {
+      if (src === 'exp' && rec.receipt_path) await supabase.storage.from('receipts').remove([rec.receipt_path])
+      await q(supabase.from(src === 'in' ? 'payments' : src === 'sup' ? 'supplier_payments' : 'expenses').delete().eq('id', rec.id))
+      reload()
+    }, 'Deleted')
+  }
+  const Actions = ({ src, rec }) => (can(src) ? (
+    <td className="nowrap right" onClick={(e) => e.stopPropagation()}>
+      {src === 'settle'
+        ? <IconBtn icon={Undo2} size={14} title="Change or undo this repayment on the Expenses page" onClick={() => nav('/finance/expenses')} />
+        : <><IconBtn icon={Pencil} size={14} title="Edit" onClick={() => editRow(src, rec)} /><IconBtn icon={Trash2} size={14} title="Delete" onClick={() => delRow(src, rec)} /></>}
+    </td>) : <td />)
 
   const csv = () => downloadCSV(`cash-flow-${from}-to-${to}.csv`, [...ledger].reverse().map((r) => ({ date: r.d, type: r.kind, party: r.who, for_customer: r.forWho || '', reference: r.ref || '', method: r.method, money_in: r.dir === 'in' ? r.amt : '', money_out: r.dir === 'out' || r.dir === 'own' ? r.amt : '', paid_personally: r.dir === 'own' ? 'yes' : '', repayment_to_founder: r.dir === 'settle' ? r.amt : '', note: r.own || '', running_balance: r.bal })))
 
@@ -109,7 +142,7 @@ export default function Payments() {
       {loading ? <Loading /> : tab === 'ledger' ? (
         ledger.length === 0 ? <Empty icon={Wallet} title="No money movements in this period" /> : (
           <div className="card table-wrap"><table className="table">
-            <thead><tr><th>Date</th><th>Movement</th><th>Party</th><th>For customer</th><th>Ref</th><th className="num">In</th><th className="num">Out</th><th className="num">Balance</th></tr></thead>
+            <thead><tr><th>Date</th><th>Movement</th><th>Party</th><th>For customer</th><th>Ref</th><th className="num">In</th><th className="num">Out</th><th className="num">Balance</th><th /></tr></thead>
             <tbody>{ledger.map((r) => (
               <tr key={r.dir + r.id} className={r.bill ? 'click' : ''} onClick={() => r.bill && setBill(r.bill)}>
                 <td className="nowrap">{date(r.d)}</td>
@@ -120,28 +153,30 @@ export default function Payments() {
                 <td className="num" style={{ color: 'var(--green-d)' }}>{r.dir === 'in' ? money2(r.amt) : ''}</td>
                 <td className="num" style={{ color: r.dir === 'settle' ? 'var(--text-3)' : 'var(--red)' }}>{r.dir === 'out' || r.dir === 'own' ? money2(r.amt) : r.dir === 'settle' ? <span title="Repayment to a founder / staff member — the spending was counted when it happened">({money2(r.amt)})</span> : ''}</td>
                 <td className="num strong">{money2(r.bal)}</td>
+                <Actions src={r.src} rec={r.rec} />
               </tr>))}
-              {!filtered && pos.data && <tr style={{ background: 'var(--surface-2)' }}><td className="nowrap">{date(from)}</td><td colSpan={6} className="strong">Opening balance (everything before this period)</td><td className="num strong">{money2(opening)}</td></tr>}</tbody>
-            <tfoot><tr><td colSpan={5}>Total</td><td className="num">{money2(tIn)}</td><td className="num">{money2(tSup + tExp)}</td><td className="num">{money2(opening + tIn - tSup - tExp)}</td></tr></tfoot>
+              {!filtered && pos.data && <tr style={{ background: 'var(--surface-2)' }}><td className="nowrap">{date(from)}</td><td colSpan={6} className="strong">Opening balance (everything before this period)</td><td className="num strong">{money2(opening)}</td><td /></tr>}</tbody>
+            <tfoot><tr><td colSpan={5}>Total</td><td className="num">{money2(tIn)}</td><td className="num">{money2(tSup + tExp)}</td><td className="num">{money2(opening + tIn - tSup - tExp)}</td><td /></tr></tfoot>
           </table></div>
         )
       ) : tab === 'in' ? (
         inc.length === 0 ? <Empty icon={Wallet} title="No customer payments in this period" /> : (
           <div className="card table-wrap"><table className="table">
-            <thead><tr><th>Date</th><th>Customer</th><th>Invoice</th><th>Method</th><th>Received by</th><th>Reference</th><th className="num">Amount</th></tr></thead>
+            <thead><tr><th>Date</th><th>Customer</th><th>Invoice</th><th>Method</th><th>Received by</th><th>Reference</th><th className="num">Amount</th><th /></tr></thead>
             <tbody>{inc.map((p) => (
               <tr key={p.id}>
                 <td className="nowrap">{date(p.paid_on)}</td><td className="cell-title">{p.client_id ? <Link to={`/clients/${p.client_id}`}>{p.clients?.name}</Link> : '—'}</td>
                 <td>{p.invoice_id ? <Link to={`/finance/invoices/${p.invoice_id}`}>{p.invoices?.number}</Link> : <Badge tone="amber">On account</Badge>}</td>
                 <td>{p.method}</td><td className="small">{member(p.collected_by)?.full_name || <span className="faint">Company account</span>}</td><td className="small muted">{p.reference || p.note || '—'}</td><td className="num strong">{money2(p.amount)}</td>
+                <Actions src="in" rec={p} />
               </tr>))}</tbody>
-            <tfoot><tr><td colSpan={6}>Total</td><td className="num">{money2(tIn)}</td></tr></tfoot>
+            <tfoot><tr><td colSpan={6}>Total</td><td className="num">{money2(tIn)}</td><td /></tr></tfoot>
           </table></div>
         )
       ) : (
         out.length === 0 ? <Empty icon={Wallet} title="No supplier payments in this period">Open a supplier work order and press “Pay supplier”.</Empty> : (
           <div className="card table-wrap"><table className="table">
-            <thead><tr><th>Date</th><th>Supplier</th><th>Work order</th><th>For customer</th><th>Type</th><th>Method</th><th className="num">Amount</th></tr></thead>
+            <thead><tr><th>Date</th><th>Supplier</th><th>Work order</th><th>For customer</th><th>Type</th><th>Method</th><th className="num">Amount</th><th /></tr></thead>
             <tbody>{out.map((p) => (
               <tr key={p.id} className="click" onClick={() => p.supplier_bills?.id && setBill(p.supplier_bills.id)}>
                 <td className="nowrap">{date(p.paid_on)}</td><td className="cell-title"><Link to={`/finance/suppliers/${p.supplier_id}`} onClick={(e) => e.stopPropagation()}>{p.suppliers?.name}</Link></td>
@@ -149,13 +184,17 @@ export default function Payments() {
                 <td className="small">{custOf(p) || <span className="faint">Internal</span>}</td>
                 <td><Badge tone={p.kind === 'final' ? 'green' : 'blue'}>{p.kind}</Badge></td><td>{p.method}{p.reference && <div className="cell-sub">{p.reference}</div>}</td>
                 <td className="num strong">{money2(p.amount)}</td>
+                <Actions src="sup" rec={p} />
               </tr>))}</tbody>
-            <tfoot><tr><td colSpan={6}>Total</td><td className="num">{money2(tSup)}</td></tr></tfoot>
+            <tfoot><tr><td colSpan={6}>Total</td><td className="num">{money2(tSup)}</td><td /></tr></tfoot>
           </table></div>
         )
       )}
       {adding && <PaymentModal onClose={() => setAdding(false)} onSaved={() => { setAdding(false); reload() }} />}
       {bill && <WorkOrderView id={bill} onClose={() => { setBill(null); reload() }} />}
+      {fix?.kind === 'in' && <PaymentModal invoice={fix.invoice} payment={fix.row} onClose={() => setFix(null)} onSaved={() => { setFix(null); reload() }} />}
+      {fix?.kind === 'sup' && <SupplierPaymentModal bill={fix.bill} preset={fix.row} onClose={() => setFix(null)} onSaved={() => { setFix(null); reload() }} />}
+      {fix?.kind === 'exp' && <ExpenseModal exp={fix.row} onClose={() => setFix(null)} onSaved={() => { setFix(null); reload() }} />}
     </>
   )
 }

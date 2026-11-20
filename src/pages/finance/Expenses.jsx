@@ -149,7 +149,7 @@ export default function Expenses() {
   )
 }
 
-function ExpenseModal({ exp, onClose, onSaved }) {
+export function ExpenseModal({ exp, onClose, onSaved }) {
   const isNew = !exp.id
   const { member } = useAuth()
   const [f, set] = useForm({ spent_on: todayISO(), category: 'Office Supplies', supplier_id: '', description: '', amount: '', method: 'UPI', client_id: '', paid_by: '', rebillable: false, recurring: false, ...exp })

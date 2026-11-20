@@ -770,6 +770,9 @@ This page shows every money movement: payments from customers, payments to suppl
 - An **Opening balance** row shows the balance from everything before the period, and each row has a **running balance**. The footer shows the closing balance.
 - Filter by customer, method and who received the money.
 
+## Correcting an entry
+Every row has ✏️ **Edit** and 🗑 **Delete** at the right (on a phone, at the end of the card). Edit opens the original form — the customer payment, the supplier payment or the expense — already filled in. Fix the date, amount, method, who received it or anything else, and save; the balances update straight away. An item paid personally that has already been repaid must have its repayment undone first (Expenses → Repay founder / staff → \`Undo repayment\`). You only see these buttons for the kinds of entries your role is allowed to record.
+
 ## How personal payments are counted
 When a founder or staff member pays a company cost from their own account, the cost is counted **when it was spent** — it reduces the cash flow at that time. When the company later repays them, that row is marked **⇄ Settlement**: it moves money between the company and that person but does not change the total again. See [[founder-repay]].`
   },
@@ -1037,7 +1040,8 @@ The sidebar only shows what your role allows, and buttons like \`New invoice\`, 
     id: 'faq-mistake', cat: 'faq', title: 'How do I correct a mistake?',
     summary: 'Fixing a wrong payment, invoice, expense or task.',
     body: `
-- **Wrong payment** — open the invoice → *Payments received* → \`Remove\`, then record it again.
+- **Anything on Payments & cash flow** — every row has ✏️ **Edit** and 🗑 **Delete** at the end. Edit opens the same form the entry was made with (customer payment, supplier payment or expense), already filled in; fix it and save. A **⇄ Settlement** row (repayment to a founder) is changed or undone on the Expenses page.
+- **Wrong payment** — edit it on Payments & cash flow, or open the invoice → *Payments received* → \`Remove\`, then record it again.
 - **Wrong invoice** — while it's a draft, just edit it. After sending, edit it, or cancel it (🚫 icon) and create a new one, so the number history stays clean.
 - **Wrong expense** — open it and edit, or delete it from the expenses list.
 - **Wrong repayment to a founder** — \`Undo repayment\` on Expenses.

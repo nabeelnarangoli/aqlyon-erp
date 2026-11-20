@@ -439,16 +439,20 @@ export function WorkOrderView({ id, onClose }) {
 export function SupplierPaymentModal({ bill, preset = {}, onClose, onSaved }) {
   const [f, set] = useForm({ paid_on: todayISO(), amount: '', kind: 'advance', method: 'UPI', reference: '', note: '', paid_by: '', ...preset })
   const [busy, run] = useAction()
-  const balance = Number(bill.total) - Number(bill.amount_paid)
+  const editing = !!preset.id
+  // when correcting a payment, its own amount is still available to re-enter
+  const balance = Number(bill.total) - Number(bill.amount_paid) + (editing ? Number(preset.amount || 0) : 0)
   const save = (e) => { e.preventDefault(); run(async () => {
     const amount = Number(f.amount)
     if (!(amount > 0)) throw new Error('Enter the amount paid')
     if (amount > balance + 0.5) throw new Error(`That is more than the balance of ${money2(balance)}`)
-    await q(supabase.from('supplier_payments').insert({ bill_id: bill.id, supplier_id: bill.supplier_id, paid_on: f.paid_on, amount, kind: f.kind, method: f.method, reference: f.reference || null, note: f.note || null, paid_by: f.paid_by || null }))
+    const row = { paid_on: f.paid_on, amount, kind: f.kind, method: f.method, reference: f.reference || null, note: f.note || null, paid_by: f.paid_by || null }
+    if (editing) await q(supabase.from('supplier_payments').update(row).eq('id', preset.id))
+    else await q(supabase.from('supplier_payments').insert({ bill_id: bill.id, supplier_id: bill.supplier_id, ...row }))
     onSaved()
-  }, 'Supplier payment recorded') }
+  }, editing ? 'Supplier payment updated' : 'Supplier payment recorded') }
   return (
-    <Modal open size="sm" onClose={onClose} title={`Pay ${bill.suppliers?.name || 'supplier'}`} subtitle={`${bill.number} · balance ${money2(balance)}`}
+    <Modal open size="sm" onClose={onClose} title={`${editing ? 'Edit payment to' : 'Pay'} ${bill.suppliers?.name || 'supplier'}`} subtitle={`${bill.number} · balance ${money2(balance)}`}
       footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button form="spay" type="submit" loading={busy}>Save payment</Button></>}>
       <form id="spay" className="form f1" onSubmit={save}>
         <Field label="Payment type"><Select placeholder={false} options={PAY_KIND} value={f.kind} onChange={(v) => { set('kind')(v); if (v === 'final') set('amount')(balance) }} /></Field>
