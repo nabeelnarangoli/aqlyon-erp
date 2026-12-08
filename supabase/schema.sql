@@ -1694,6 +1694,113 @@ begin
 end $$;
 grant execute on function public.bill_client_jobs(uuid[], numeric, text, text, boolean, date) to authenticated;
 
+-- ---------------------------------------------------------------------
+-- 10k. CLIENT LOGINS (social media / email / website passwords)
+--   Passwords and recovery codes are stored ENCRYPTED (pgcrypto, AES) with a key
+--   kept in a private schema the API can't reach. They are never returned by a
+--   normal query: only credential_reveal() decrypts one entry, for people whose
+--   role has "credentials.view", and every reveal / change is written to a log.
+-- ---------------------------------------------------------------------
+create schema if not exists private;
+revoke all on schema private from public;
+create table if not exists private.app_keys (name text primary key, value text not null);
+insert into private.app_keys(name, value) values ('credentials', replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '')) on conflict (name) do nothing;
+revoke all on all tables in schema private from public;
+
+create table if not exists public.client_credentials (
+  id            uuid primary key default gen_random_uuid(),
+  client_id     uuid not null references public.clients(id) on delete cascade,
+  platform      text not null default 'Instagram',
+  label         text,                        -- e.g. "Main page", "Ads account"
+  login         text,                        -- username / email / phone used to sign in
+  secret        bytea,                       -- password (encrypted)
+  secret_notes  bytea,                       -- 2FA / recovery codes / security answers (encrypted)
+  has_password  boolean generated always as (secret is not null) stored,
+  has_secret_notes boolean generated always as (secret_notes is not null) stored,
+  url           text,
+  notes         text,                        -- non-secret notes (who owns the account, linked phone…)
+  updated_by    uuid default auth.uid() references public.profiles(id) on delete set null,
+  updated_at    timestamptz not null default now(),
+  created_at    timestamptz not null default now()
+);
+create index if not exists idx_cred_client on public.client_credentials(client_id);
+
+create table if not exists public.credential_access_log (
+  id            uuid primary key default gen_random_uuid(),
+  credential_id uuid,
+  client_id     uuid references public.clients(id) on delete cascade,
+  platform      text,
+  user_id       uuid references public.profiles(id) on delete set null,
+  action        text not null check (action in ('reveal','create','update','delete')),
+  at            timestamptz not null default now()
+);
+create index if not exists idx_credlog_cred on public.credential_access_log(credential_id, at desc);
+
+create or replace function public.cred_key() returns text
+language sql stable security definer set search_path = public, extensions as $$
+  select value from private.app_keys where name = 'credentials'
+$$;
+revoke execute on function public.cred_key() from public, anon, authenticated;
+
+-- add or change a login. p_password / p_secret_notes: null = keep what is saved, '' = remove it.
+drop function if exists public.credential_save(uuid, uuid, text, text, text, text, text, text, text);
+create or replace function public.credential_save(p_id uuid, p_client uuid, p_platform text, p_label text, p_login text,
+  p_password text, p_secret_notes text, p_url text, p_notes text)
+returns uuid language plpgsql security definer set search_path = public, extensions as $$
+declare k text := public.cred_key(); r public.client_credentials;
+begin
+  if not public.has_perm('credentials.manage') then raise exception 'Your role can''t add or change client logins'; end if;
+  if coalesce(trim(p_platform), '') = '' then raise exception 'Choose the platform'; end if;
+  if p_id is null then
+    if p_client is null then raise exception 'Choose the client'; end if;
+    insert into public.client_credentials(client_id, platform, label, login, secret, secret_notes, url, notes, updated_by)
+    values (p_client, trim(p_platform), nullif(trim(p_label), ''), nullif(trim(p_login), ''),
+            case when coalesce(p_password, '') <> '' then pgp_sym_encrypt(p_password, k) end,
+            case when coalesce(p_secret_notes, '') <> '' then pgp_sym_encrypt(p_secret_notes, k) end,
+            nullif(trim(p_url), ''), nullif(trim(p_notes), ''), auth.uid())
+    returning * into r;
+    insert into public.credential_access_log(credential_id, client_id, platform, user_id, action) values (r.id, r.client_id, r.platform, auth.uid(), 'create');
+  else
+    update public.client_credentials set
+      platform = trim(p_platform), label = nullif(trim(p_label), ''), login = nullif(trim(p_login), ''),
+      secret = case when p_password is null then secret when p_password = '' then null else pgp_sym_encrypt(p_password, k) end,
+      secret_notes = case when p_secret_notes is null then secret_notes when p_secret_notes = '' then null else pgp_sym_encrypt(p_secret_notes, k) end,
+      url = nullif(trim(p_url), ''), notes = nullif(trim(p_notes), ''), updated_by = auth.uid(), updated_at = now()
+    where id = p_id returning * into r;
+    if r.id is null then raise exception 'Login not found'; end if;
+    insert into public.credential_access_log(credential_id, client_id, platform, user_id, action) values (r.id, r.client_id, r.platform, auth.uid(), 'update');
+  end if;
+  return r.id;
+end $$;
+
+-- show one saved password (and recovery codes) — logged every time
+create or replace function public.credential_reveal(p_id uuid)
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
+declare k text := public.cred_key(); r public.client_credentials;
+begin
+  if not public.has_perm('credentials.view', 'credentials.manage') then raise exception 'Your role can''t see client passwords'; end if;
+  select * into r from public.client_credentials where id = p_id;
+  if r.id is null then raise exception 'Login not found'; end if;
+  insert into public.credential_access_log(credential_id, client_id, platform, user_id, action) values (r.id, r.client_id, r.platform, auth.uid(), 'reveal');
+  return jsonb_build_object(
+    'password', case when r.secret is not null then pgp_sym_decrypt(r.secret, k) end,
+    'secret_notes', case when r.secret_notes is not null then pgp_sym_decrypt(r.secret_notes, k) end);
+end $$;
+
+create or replace function public.credential_delete(p_id uuid)
+returns void language plpgsql security definer set search_path = public, extensions as $$
+declare r public.client_credentials;
+begin
+  if not public.has_perm('credentials.manage') then raise exception 'Your role can''t delete client logins'; end if;
+  delete from public.client_credentials where id = p_id returning * into r;
+  if r.id is not null then
+    insert into public.credential_access_log(credential_id, client_id, platform, user_id, action) values (r.id, r.client_id, r.platform, auth.uid(), 'delete');
+  end if;
+end $$;
+grant execute on function public.credential_save(uuid, uuid, text, text, text, text, text, text, text) to authenticated;
+grant execute on function public.credential_reveal(uuid) to authenticated;
+grant execute on function public.credential_delete(uuid) to authenticated;
+
 -- every money movement in one place (in = client payments, out = supplier payments + expenses)
 create or replace view public.v_money_movements with (security_invoker = true) as
 select p.id, p.paid_on as on_date, 'in'::text as direction, 'Client payment'::text as kind, p.amount, p.method, p.reference, p.note,
@@ -1814,7 +1921,7 @@ do $$ declare t text; begin
   foreach t in array array['roles','staff_pay','profiles','settings','services','leads','clients','packages','interactions','projects',
     'design_tasks','task_proofs','task_comments','time_logs','queries','query_replies','content_posts','approval_links',
     'quotations','invoices','payments','expenses','notifications','activity_log',
-    'suppliers','supplier_bills','supplier_bill_allocations','supplier_payments','reimbursements','social_kpis','client_jobs'] loop
+    'suppliers','supplier_bills','supplier_bill_allocations','supplier_payments','reimbursements','social_kpis','client_jobs','client_credentials','credential_access_log'] loop
     execute format('alter table public.%I enable row level security', t);
   end loop;
 end $$;
@@ -1915,6 +2022,9 @@ create policy p_qr_ins on public.query_replies for insert to authenticated
 -- content calendar & client approval links
 create policy p_kpi_read  on public.social_kpis for select to authenticated using (public.has_perm('calendar.view', 'calendar.manage', 'clients.view', 'clients.manage', 'reports.content'));
 create policy p_kpi_write on public.social_kpis for all to authenticated using (public.has_perm('calendar.manage', 'clients.manage')) with check (public.has_perm('calendar.manage', 'clients.manage'));
+-- client logins: list (never the passwords) for credentials.view / manage; changes only through credential_save/delete
+create policy p_cred_read on public.client_credentials for select to authenticated using (public.has_perm('credentials.view', 'credentials.manage'));
+create policy p_credlog_read on public.credential_access_log for select to authenticated using (public.has_perm('team.manage', 'credentials.manage'));
 -- on-demand jobs: every team member can see, add and edit unbilled jobs (with amounts); billed jobs are locked
 create policy p_job_read on public.client_jobs for select to authenticated using (public.is_staff());
 create policy p_job_ins  on public.client_jobs for insert to authenticated with check (public.is_staff() and invoice_id is null);
@@ -2098,6 +2208,11 @@ grant select, insert, update, delete on all tables in schema public to authentic
 grant usage, select on all sequences in schema public to authenticated;
 grant execute on function public.convert_lead(uuid) to authenticated;
 grant execute on function public.generate_retainer_invoices(date) to authenticated;
+-- client logins: the encrypted columns are never readable through the API, and the tables are written only by the functions above
+revoke insert, update, delete on public.client_credentials, public.credential_access_log from authenticated, anon;
+revoke select on public.client_credentials from authenticated, anon;
+grant select (id, client_id, platform, label, login, has_password, has_secret_notes, url, notes, updated_by, updated_at, created_at) on public.client_credentials to authenticated;
+revoke all on public.client_credentials, public.credential_access_log from anon;
 
 -- make the API pick up new tables / columns straight away
 notify pgrst, 'reload schema';

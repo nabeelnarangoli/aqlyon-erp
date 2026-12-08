@@ -4,7 +4,7 @@ import { QUOTE_TERMS, PROPOSAL_INTRO, CLIENT_RESPONSIBILITIES, PROPOSAL_EXCLUSIO
 // database triggers/RPCs from supabase/schema.sql, on sample data kept in localStorage.
 // Only used when the app is built with VITE_DEMO=1.
 
-const KEY = 'aqlyon-erp-demo-v15'
+const KEY = 'aqlyon-erp-demo-v16'
 const SKEY = 'aqlyon-erp-demo-session'
 // same "Remember me" rule as the real app: remembered → localStorage, otherwise this browser session only
 const sessStore = () => { try { return localStorage.getItem('aqlyon-remember') !== '0' ? localStorage : sessionStorage } catch { return sessionStorage } }
@@ -44,16 +44,18 @@ const READ = {
   suppliers: ['suppliers.view', 'suppliers.manage', 'suppliers.pay', 'expenses.manage', 'payments.manage', 'reports.finance'], supplier_bills: ['suppliers.view', 'suppliers.manage', 'suppliers.pay', 'reports.finance', 'reports.clients'],
   supplier_bill_allocations: ['suppliers.view', 'suppliers.manage', 'suppliers.pay', 'reports.clients', 'invoices.view'],
   supplier_payments: ['suppliers.view', 'suppliers.pay', 'payments.manage', 'reports.finance', 'invoices.view', 'expenses.manage'],
-  clients: ['clients.view', 'clients.manage', 'tasks.view', 'tasks.work', 'invoices.view', 'quotations.view', 'calendar.view', 'suppliers.view', 'leads.manage']
+  clients: ['clients.view', 'clients.manage', 'tasks.view', 'tasks.work', 'invoices.view', 'quotations.view', 'calendar.view', 'suppliers.view', 'leads.manage'],
+  client_credentials: ['credentials.view', 'credentials.manage'], credential_access_log: ['team.manage', 'credentials.manage']
 }
 const WRITE = {
   leads: ['leads.manage'], interactions: ['leads.manage', 'clients.manage'], clients: ['clients.manage', 'leads.manage'], packages: ['packages.manage'],
   projects: ['projects.manage'], social_kpis: ['calendar.manage', 'clients.manage'], design_tasks: ['tasks.manage', 'tasks.review', 'tasks.work'], content_posts: ['calendar.manage'], approval_links: ['calendar.manage', 'clients.manage'],
   quotations: ['quotations.manage'], invoices: ['invoices.manage', 'payments.manage'], payments: ['payments.manage'], expenses: ['expenses.manage'], reimbursements: ['expenses.manage', 'payments.manage'],
   suppliers: ['suppliers.manage', 'expenses.manage'], supplier_bills: ['suppliers.manage'], supplier_bill_allocations: ['suppliers.manage'], supplier_payments: ['suppliers.pay'],
+  client_credentials: ['__functions_only__'], credential_access_log: ['__functions_only__'],
   roles: ['team.manage'], staff_pay: ['team.manage'], settings: ['settings.manage'], services: ['settings.manage', 'quotations.manage', 'invoices.manage']
 }
-const canWrite = (t) => !WRITE[t] || hasPerm(...WRITE[t])
+const canWrite = (t) => !WRITE[t] || (WRITE[t][0] === '__functions_only__' ? !currentUser : hasPerm(...WRITE[t]))
 const settings = () => T('settings')[0]
 const seq = (name) => { db._seq ||= {}; db._seq[name] = (db._seq[name] || 0) + 1; return db._seq[name] }
 
@@ -337,6 +339,8 @@ function visible(table, rows) {
     if (table === 'payments') return rows.filter((r) => r.collected_by === me)
     return []
   }
+  // passwords never leave the 'database' except through credential_reveal
+  if (table === 'client_credentials') return rows.map(({ secret, secret_notes, ...r }) => ({ ...r, has_password: !!secret, has_secret_notes: !!secret_notes }))
   if (table === 'staff_pay') return hasPerm('team.manage') ? rows : rows.filter((r) => r.user_id === me)
   if (table === 'notifications') return rows.filter((r) => r.user_id === me)
   if (table === 'queries') return rows.filter((r) => hasPerm('*') && permsOf(me).includes('*') || r.from_user === me || r.to_user === me || (r.to_role_id && r.to_role_id === myRoleId()))
@@ -527,6 +531,37 @@ function rpc(name, a) {
         const fin = T('invoices').find((i) => i.id === inv.id)
         return { data: { invoice_id: fin.id, number: fin.number, client_id: cid, total: fin.total, paid: fin.amount_paid }, error: null }
       } finally { currentUser = prev }
+    }
+    if (name === 'credential_save' || name === 'credential_reveal' || name === 'credential_delete') {
+      const me = uid()
+      const enc = (t) => (t ? 'enc:' + btoa(unescape(encodeURIComponent(t))) : null), dec = (t) => (t ? decodeURIComponent(escape(atob(t.slice(4)))) : null)
+      const log = (c, action) => T('credential_access_log').push({ id: crypto.randomUUID(), credential_id: c.id, client_id: c.client_id, platform: c.platform, user_id: me, action, at: new Date().toISOString() })
+      db.client_credentials ||= []; db.credential_access_log ||= []
+      if (name === 'credential_reveal') {
+        if (!hasPerm('credentials.view', 'credentials.manage')) throw new Error("Your role can't see client passwords")
+        const c = T('client_credentials').find((x) => x.id === a.p_id); if (!c) throw new Error('Login not found')
+        log(c, 'reveal'); persist()
+        return { data: { password: dec(c.secret), secret_notes: dec(c.secret_notes) }, error: null }
+      }
+      if (!hasPerm('credentials.manage')) throw new Error("Your role can't add, change or delete client logins")
+      if (name === 'credential_delete') {
+        const c = T('client_credentials').find((x) => x.id === a.p_id)
+        if (c) { db.client_credentials = T('client_credentials').filter((x) => x.id !== c.id); log(c, 'delete'); persist() }
+        return { data: null, error: null }
+      }
+      const clean = (v) => (v == null ? null : String(v).trim() || null)
+      const pick = (old, v) => (v == null ? old : v === '' ? null : enc(v))
+      let c = a.p_id && T('client_credentials').find((x) => x.id === a.p_id)
+      if (a.p_id && !c) throw new Error('Login not found')
+      if (!c) {
+        if (!a.p_client) throw new Error('Choose the client')
+        c = { id: crypto.randomUUID(), client_id: a.p_client, created_at: new Date().toISOString(), secret: null, secret_notes: null }
+        T('client_credentials').push(c)
+      }
+      Object.assign(c, { platform: clean(a.p_platform) || 'Other', label: clean(a.p_label), login: clean(a.p_login), url: clean(a.p_url), notes: clean(a.p_notes),
+        secret: pick(c.secret, a.p_password), secret_notes: pick(c.secret_notes, a.p_secret_notes), updated_by: me, updated_at: new Date().toISOString() })
+      log(c, a.p_id ? 'update' : 'create'); persist()
+      return { data: c.id, error: null }
     }
     if (name === 'bill_client_jobs') {
       const me = uid(); if (!me) throw new Error('Not allowed')
@@ -858,6 +893,15 @@ function seed() {
   K(xmart, 'Facebook', 0, [[null, null, 0, 17, null, null, 0, null], [null, 1, 11, 52, null, 47, 1, 30.7], [null, 4, 1, 1, 0, 29, 2, null]])
   as(d1)
   rpc('walkin_sale', { p_name: 'Rasheed K', p_phone: '9847012345', p_items: [{ description: 'Visiting card design', qty: 1, rate: 800 }, { description: 'Printing 100 nos', qty: 1, rate: 450 }], p_discount: 50, p_paid: 1000, p_method: 'Cash' })
+  as(ad)
+  {
+    const mb = T('clients').find((c) => c.name.startsWith('Malabar'))
+    if (mb) {
+      rpc('credential_save', { p_client: mb.id, p_platform: 'Instagram', p_label: 'Main page', p_login: 'malabarbakes.kly', p_password: 'Demo#Insta2026', p_secret_notes: 'Backup codes: 4821 1937 6650 2284', p_url: 'https://instagram.com/malabarbakes.kly', p_notes: '2-step code goes to the owner’s phone (Ashraf)' })
+      rpc('credential_save', { p_client: mb.id, p_platform: 'Meta Business Suite', p_label: null, p_login: 'malabarbakes.cafe@gmail.com', p_password: 'Demo#Meta2026', p_secret_notes: '', p_url: 'https://business.facebook.com', p_notes: null })
+      rpc('credential_save', { p_client: mb.id, p_platform: 'Gmail / Google account', p_label: 'Business Gmail', p_login: 'malabarbakes.cafe@gmail.com', p_password: 'Demo#Gmail2026', p_secret_notes: '', p_url: 'https://mail.google.com', p_notes: 'Also used for Google Business Profile' })
+    }
+  }
   as(mk)
   const jaleel = ins('clients', { name: 'C/O Jaleel Mashhoor', contact_person: 'Jaleel Mashhoor', phone: '9847055501', city: 'Koyilandy', industry: 'Politics / Public figure', account_manager_id: mk, onboarded_on: dm(-1, 3) })
   ins('client_jobs', { client_id: jaleel.id, job_date: dm(-1, 8), title: 'Poster – Nabidinam greeting', rate: 700 })

@@ -8,7 +8,9 @@ export const PERMISSION_GROUPS = [
     ['packages.view', 'See packages & retainer fees'],
     ['packages.manage', 'Create / edit packages'],
     ['projects.view', 'See campaigns & projects'],
-    ['projects.manage', 'Create / edit campaigns & results']
+    ['projects.manage', 'Create / edit campaigns & results'],
+    ['credentials.view', 'See client logins & show passwords (every view is recorded)'],
+    ['credentials.manage', 'Add / edit / delete client logins & passwords']
   ] },
   { id: 'production', label: 'Design & content', perms: [
     ['tasks.view', 'See all design tasks'],

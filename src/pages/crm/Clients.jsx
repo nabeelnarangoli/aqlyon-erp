@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Plus, Download, Building2 } from 'lucide-react'
 import { supabase, q } from '../../lib/supabase'
+import { NewClientLogins } from './ClientLogins'
 import { useData } from '../../lib/hooks'
 import { useAuth } from '../../lib/auth'
 import { CLIENT_STATUS, INDUSTRIES } from '../../lib/constants'
@@ -90,8 +91,9 @@ export const monthly = (p) => {
 }
 
 export function ClientModal({ client = {}, onClose, onSaved }) {
-  const { user } = useAuth()
+  const { user, has } = useAuth()
   const isNew = !client.id
+  const [logins, setLogins] = useState([{ platform: 'Instagram', login: '', password: '' }])
   const [f, set, setF] = useForm({
     name: '', contact_person: '', phone: '', whatsapp: '', email: '', address: '', city: 'Koyilandy', industry: '', website: '', instagram: '',
     facebook: '', linkedin: '', youtube: '', other_links: '', account_manager_id: user.id, salesman_id: isNew ? user.id : null, salesman_name: '', status: 'active', brand_colors: '', brand_fonts: '',
@@ -106,6 +108,11 @@ export function ClientModal({ client = {}, onClose, onSaved }) {
       p.account_manager_id = p.account_manager_id || null
       p.salesman_id = p.salesman_id || null; p.salesman_name = p.salesman_id ? null : (p.salesman_name || '').trim() || null
       const row = isNew ? await q(supabase.from('clients').insert(p).select().single()) : await q(supabase.from('clients').update(p).eq('id', client.id).select().single())
+      if (isNew && has('credentials.manage')) {
+        for (const l of logins.filter((x) => x.login.trim() || x.password)) {
+          await q(supabase.rpc('credential_save', { p_id: null, p_client: row.id, p_platform: l.platform, p_label: null, p_login: l.login, p_password: l.password, p_secret_notes: '', p_url: null, p_notes: null }))
+        }
+      }
       invalidateClients(); onSaved(row)
     }, isNew ? 'Client created' : 'Client updated')
   }
@@ -132,6 +139,7 @@ export function ClientModal({ client = {}, onClose, onSaved }) {
         <Field label="YouTube"><Input value={f.youtube} onChange={set('youtube')} /></Field>
         <Field label="LinkedIn"><Input value={f.linkedin} onChange={set('linkedin')} /></Field>
         <Field label="Other links"><Input value={f.other_links} onChange={set('other_links')} placeholder="Google Business, Threads…" /></Field>
+        {isNew && has('credentials.manage') && <NewClientLogins rows={logins} onChange={setLogins} />}
         <div className="field span-2"><h3 className="mt">Brand kit (designers see this on every task)</h3></div>
         <Field label="Brand colours" hint="e.g. #1BA76A, #1E0203"><Input value={f.brand_colors} onChange={set('brand_colors')} /></Field>
         <Field label="Brand fonts"><Input value={f.brand_fonts} onChange={set('brand_fonts')} /></Field>

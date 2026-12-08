@@ -132,6 +132,8 @@ Every user has one **role**. A role is a set of **permissions** that decides whi
 ## The starting roles
 - **Administrator** — everything.
 - **Digital Marketer** — leads, clients, packages, campaigns, design tasks (create, assign, review), content calendar, timesheets and the sales / team / content reports.
+
+**Client logins & passwords** are off for every role except Administrator until you tick them on a role — see [[client-logins]].
 - **Graphic Designer** — works on design tasks, uploads proofs, sees clients' brand kits and the calendar.
 - **Finance** — quotations, invoices, payments, expenses, suppliers and the finance reports.
 
@@ -306,6 +308,38 @@ Click a client to open their page. The tabs you see depend on your role:
 
 ## Walk-in customers
 Customers created from a [[walk-in|walk-in sale]] are clients too (customer type "walk-in"). Use the customer type filter on the Clients list to see or hide them.`
+  },
+  {
+    id: 'client-logins', cat: 'crm', title: 'Client logins & passwords',
+    summary: 'Keep each client’s Instagram, Facebook, Gmail and other logins in one safe place, visible only to the roles you choose.',
+    perm: ['credentials.view', 'credentials.manage'], routes: ['/clients/'],
+    body: `
+Each client has a **Logins & passwords** tab for the accounts we manage for them: Instagram, Facebook, Meta Business Suite, Gmail, YouTube, website admin, hosting, domain and so on.
+
+## Who can see it
+Access follows the **role**. Admins set it in \`Team & Access\` → \`Roles & permissions\` → **CRM**:
+- **See client logins & show passwords** — opens the tab, shows usernames, and lets the person press **Show** or **Copy** on a password.
+- **Add / edit / delete client logins & passwords** — also lets them add, change and remove logins.
+
+Roles without either never see the tab, and the passwords can't be read through the system in any other way. Administrators always have access. Give it only to the people who post for clients.
+
+## Adding logins
+- **New client:** the **New client** form has a *Logins & passwords* section. Pick the platform and type the username and password (\`Add another\` for more).
+- **Existing client:** open the client → \`Logins & passwords\` → \`Add login\`. You can also save:
+  - an **account name** if there is more than one (e.g. "Main page", "Owner's Gmail"),
+  - **2-step / recovery codes** — stored encrypted, like the password,
+  - the **login link**, and **notes** that aren't secret (e.g. "2-step code goes to the owner's phone").
+
+## Using a password
+- Passwords show as dots. Press 👁 **Show** to see it — it hides again by itself after 30 seconds — or press **Copy** to copy it without showing it.
+- The username has its own copy button.
+- **Editing:** leave the password box empty to keep the saved password, or tick **Remove the saved password**.
+
+## Safety
+- Passwords and recovery codes are **encrypted** before they are stored. They are only decrypted for one login at a time, when someone with access presses Show or Copy.
+- **Every Show / Copy, add, change and delete is recorded.** Admins (and people who manage logins) can press \`Access log\` on the tab to see who viewed which login and when.
+- When a team member leaves, untick **Active** on their user, and change the passwords they had access to.
+- Turn on **two-step verification** on clients' accounts wherever possible.`
   },
   {
     id: 'packages', cat: 'crm', title: 'Packages (retainers)',
