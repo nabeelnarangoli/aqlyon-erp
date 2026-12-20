@@ -1800,6 +1800,7 @@ end $$;
 grant execute on function public.credential_save(uuid, uuid, text, text, text, text, text, text, text) to authenticated;
 grant execute on function public.credential_reveal(uuid) to authenticated;
 grant execute on function public.credential_delete(uuid) to authenticated;
+revoke execute on function public.credential_save(uuid, uuid, text, text, text, text, text, text, text), public.credential_reveal(uuid), public.credential_delete(uuid) from public, anon;
 
 -- ---------------------------------------------------------------------
 -- 10l. TO-DOS (general tasks anyone can give anyone) with SLA
@@ -1984,6 +1985,9 @@ begin
   return n;
 end $$;
 grant execute on function public.todo_sla_sweep() to authenticated;
+revoke execute on function public.todo_sla_sweep() from public, anon;
+-- notify_to skips the usual checks, so only the database itself may call it
+revoke execute on function public.notify_to(uuid, text, text, text, text, uuid) from public, anon, authenticated;
 
 -- every 10 minutes when pg_cron is available (Supabase: Database → Extensions → pg_cron)
 do $$ begin
