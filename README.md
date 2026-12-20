@@ -4,6 +4,8 @@ Internal agency management system for **Aqlyon Brand Management, Koyilandy** —
 
 **Setup: see [SETUP.md](SETUP.md).**
 
+**iPhone app: see [IOS.md](IOS.md)** — build it in Xcode, push notifications, TestFlight.
+
 ## Modules
 
 - **Dashboard** — role-specific: admin overview (MRR, collections, outstanding, pipeline, designer workload), marketer to-dos, designer work queue, finance cash position.

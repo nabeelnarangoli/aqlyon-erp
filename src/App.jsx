@@ -1,5 +1,5 @@
-import { lazy, Suspense } from 'react'
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { lazy, Suspense, useEffect } from 'react'
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { configured } from './lib/supabase'
 import { AuthProvider, useAuth } from './lib/auth'
 import { ToastProvider, Loading } from './components/ui'
@@ -7,6 +7,7 @@ import Layout from './components/Layout'
 import { REPORT_PERMS } from './lib/permissions'
 import Login from './pages/Login'
 import SetupNeeded from './pages/SetupNeeded'
+import { startPush } from './lib/push'
 
 const Approvals = lazy(() => import('./pages/Approvals'))
 const Help = lazy(() => import('./pages/Help'))
@@ -53,6 +54,13 @@ export default function App() {
   )
 }
 
+// iPhone app: register for push notifications once signed in; a tapped notification opens its page
+function PushBridge() {
+  const navigate = useNavigate()
+  useEffect(() => { startPush((link) => navigate(link)) }, [navigate])
+  return null
+}
+
 function Guard({ perm, children }) {
   const { has } = useAuth()
   return has(...perm) ? children : <Navigate to="/" replace />
@@ -77,6 +85,7 @@ function Gate() {
   }
   return (
     <Suspense fallback={<Loading />}>
+      <PushBridge />
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<Dashboard />} />

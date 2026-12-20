@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { CheckCircle2 } from 'lucide-react'
 import { supabase, DEMO, getRemember, setRemember, rememberedLogin, saveLogin } from '../lib/supabase'
+import { NATIVE, siteOrigin } from '../lib/native'
 import { Button, Field, Input } from '../components/ui'
 
 export default function Login() {
@@ -19,7 +20,7 @@ export default function Login() {
       const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
       if (error) setMsg({ type: 'error', text: error.message === 'Invalid login credentials' ? DEMO ? 'Wrong username or password.' : 'Wrong email or password.' : error.message })
     } else {
-      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: window.location.origin })
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: siteOrigin() })
       setMsg(error ? { type: 'error', text: error.message } : { type: 'ok', text: 'Password reset link sent. Check your email.' })
     }
     setBusy(false)
@@ -50,7 +51,7 @@ export default function Login() {
           {msg && <div className={`alert ${msg.type === 'error' ? 'alert-error' : 'alert-ok'}`}>{msg.text}</div>}
           <><Field label={DEMO ? 'Username' : 'Email'}><Input type={DEMO ? 'text' : 'email'} autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
           {mode === 'login' && <Field label="Password"><Input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} autoFocus={!!email} /></Field>}
-          {mode === 'login' && (
+          {mode === 'login' && !NATIVE && (
             <label className="check" title="Untick on shared or public computers">
               <input type="checkbox" checked={remember} onChange={(e) => setRem(e.target.checked)} />
               Remember me <span className="tiny faint">— stay signed in on this device</span>

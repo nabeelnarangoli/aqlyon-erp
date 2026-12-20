@@ -1,3 +1,5 @@
+import { NATIVE, saveFile } from './native'
+
 // Save part of the page as an A4 PDF file (invoice, quotation, work order…).
 // The libraries are loaded only when someone presses Download.
 // Pages break in blank space between lines (never through text), and before any
@@ -46,7 +48,9 @@ export async function downloadPdf(el, filename) {
       if (i) pdf.addPage()
       pdf.addImage(part.toDataURL('image/jpeg', 0.92), 'JPEG', margin, margin, w, h / pxPerMm)
     })
-    pdf.save(`${String(filename || 'document').replace(/[^\w.-]+/g, '-')}.pdf`)
+    const name = `${String(filename || 'document').replace(/[^\w.-]+/g, '-')}.pdf`
+    if (NATIVE) await saveFile(pdf.output('blob'), name)   // iPhone app: share sheet (Save to Files, WhatsApp…)
+    else pdf.save(name)
   } finally {
     document.body.classList.remove('pdf-capture')
   }

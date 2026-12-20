@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { demoClient, demoApi, demoFileUrls } from './demo'
+import { NATIVE, apiUrl, siteOrigin, nativeAuthStorage } from './native'
 
 export const DEMO = import.meta.env.VITE_DEMO === '1'
 
@@ -7,7 +8,8 @@ export const DEMO = import.meta.env.VITE_DEMO === '1'
 // not ticked → kept in sessionStorage (gone when the browser is closed).
 const REMEMBER_KEY = 'aqlyon-remember'
 const safe = (fn, fb) => { try { return fn() } catch { return fb } }
-export const getRemember = () => safe(() => localStorage.getItem(REMEMBER_KEY) !== '0', true)
+// the iPhone app always keeps you signed in (in the app's own storage, see native.js)
+export const getRemember = () => NATIVE || safe(() => localStorage.getItem(REMEMBER_KEY) !== '0', true)
 export const setRemember = (v) => safe(() => {
   localStorage.setItem(REMEMBER_KEY, v ? '1' : '0')
   if (!v) Object.keys(localStorage).filter((k) => k.startsWith('sb-')).forEach((k) => localStorage.removeItem(k))
@@ -29,16 +31,16 @@ export const configured = DEMO || Boolean(url && key && !url.includes('YOUR-PROJ
 export const supabase = DEMO
   ? demoClient
   : configured
-    ? createClient(url, key, { auth: { persistSession: true, autoRefreshToken: true, storage: authStorage } })
+    ? createClient(url, key, { auth: { persistSession: true, autoRefreshToken: true, storage: NATIVE ? nativeAuthStorage : authStorage } })
     : null
 
 /** Absolute link to a route inside the app (hash routing in demo builds). */
-export const appLink = (path) => (DEMO ? `${window.location.href.split('#')[0]}#${path}` : `${window.location.origin}${path}`)
+export const appLink = (path) => (DEMO ? `${window.location.href.split('#')[0]}#${path}` : `${siteOrigin()}${path}`)
 
 /** Signed URLs for proof files shown on the public client portal. */
 export async function portalFileUrls(token, ids) {
   if (DEMO) return demoFileUrls(ids)
-  const r = await fetch('/api/portal-file', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, proof_ids: ids }) })
+  const r = await fetch(apiUrl('portal-file'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, proof_ids: ids }) })
   const j = await r.json()
   // { proofId: [{ url, name, type }] } — every file of the version
   return j.files || Object.fromEntries(Object.entries(j.urls || {}).map(([id, url]) => [id, [{ url }]]))
@@ -58,7 +60,7 @@ export async function q(promise) {
 export async function api(name, body) {
   if (DEMO) return demoApi(name, body)
   const { data: { session } } = await supabase.auth.getSession()
-  const res = await fetch(`/api/${name}`, {
+  const res = await fetch(apiUrl(name), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
     body: JSON.stringify(body || {})

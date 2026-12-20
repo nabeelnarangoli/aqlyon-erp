@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, useCallback, useMemo } 
 import { supabase } from './supabase'
 import { grants } from './permissions'
 import { setMoneyVisible } from './format'
+import { stopPush } from './push'
 
 const AuthCtx = createContext(null)
 
@@ -51,7 +52,7 @@ export function AuthProvider({ children }) {
     role: myRole, perms, has, roleOf, memberHas, seeMoney,
     isAdmin: perms.includes('*'),
     refresh: () => loadProfile(session?.user?.id),
-    signOut: () => supabase.auth.signOut(),
+    signOut: async () => { await stopPush(); return supabase.auth.signOut() },
     member: (id) => team.find((m) => m.id === id),
     /** active people who can do design work */
     workers: team.filter((m) => memberHas(m, 'tasks.work')),

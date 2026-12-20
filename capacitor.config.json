@@ -1,0 +1,20 @@
+{
+  "appId": "com.aqlyon.erp",
+  "appName": "Aqlyon ERP",
+  "webDir": "dist",
+  "backgroundColor": "#f5f6f3",
+  "ios": {
+    "contentInset": "never"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 600,
+      "launchAutoHide": true,
+      "backgroundColor": "#f5f6f3",
+      "showSpinner": false
+    },
+    "PushNotifications": {
+      "presentationOptions": []
+    }
+  }
+}

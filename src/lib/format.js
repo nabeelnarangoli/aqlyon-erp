@@ -1,3 +1,4 @@
+import { NATIVE, saveFile } from './native'
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })
 const inr2 = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const num = new Intl.NumberFormat('en-IN')
@@ -79,8 +80,10 @@ export function downloadCSV(filename, rows) {
   const cols = Object.keys(rows[0])
   const esc = (v) => { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s }
   const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n')
+  const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' })
+  if (NATIVE) { saveFile(blob, filename); return }   // iPhone app: share sheet
   const a = document.createElement('a')
-  a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }))
+  a.href = URL.createObjectURL(blob)
   a.download = filename
   a.click()
 }

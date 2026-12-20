@@ -1,9 +1,10 @@
 // Gives a client (holding a valid approval link) a short-lived URL to view a proof file.
 import { createClient } from '@supabase/supabase-js'
+import { withAppCors } from '../lib/cors.mjs'
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
-export default async (req) => {
+export default withAppCors(async (req) => {
   if (req.method !== 'POST') return json(405, { error: 'Method not allowed' })
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim().replace(/\/(rest|auth)\/v1\/?$/, '').replace(/\/+$/, '')
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -31,4 +32,4 @@ export default async (req) => {
     if (all[p.id][0]) out[p.id] = all[p.id][0].url
   }
   return json(200, { urls: out, files: all })
-}
+})

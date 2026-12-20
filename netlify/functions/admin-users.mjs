@@ -1,9 +1,10 @@
 // Admin-only user management. Runs on Netlify with the service-role key (never exposed to the browser).
 import { createClient } from '@supabase/supabase-js'
+import { withAppCors } from '../lib/cors.mjs'
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
-export default async (req) => {
+export default withAppCors(async (req) => {
   if (req.method !== 'POST') return json(405, { error: 'Method not allowed' })
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim().replace(/\/(rest|auth)\/v1\/?$/, '').replace(/\/+$/, '')
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -46,4 +47,4 @@ export default async (req) => {
   }
 
   return json(400, { error: 'Unknown action' })
-}
+})
