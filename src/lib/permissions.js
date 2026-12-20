@@ -42,6 +42,7 @@ export const PERMISSION_GROUPS = [
   ] },
   { id: 'admin', label: 'Administration', perms: [
     ['team.manage', 'Manage users and roles'],
+    ['todos.all', 'See & manage everyone’s to-dos (gets SLA escalations)'],
     ['settings.manage', 'Company settings and price list']
   ] }
 ]

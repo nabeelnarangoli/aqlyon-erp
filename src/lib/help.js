@@ -203,6 +203,47 @@ Once one approver decides, the item disappears from everyone else's inbox, so tw
 See also [[task-lifecycle]] and [[post-workflow]].`
   },
   {
+    id: 'todos', main: true, cat: 'daily', title: 'To-dos: give anyone a task, with an SLA',
+    summary: 'Create a to-do for yourself or a colleague, track it to done, and get reminded before the due time.',
+    routes: ['/todos'],
+    body: `
+**To-dos** are for everyday jobs that aren't design tasks: "collect the photos", "renew the Adobe subscription", "call the client about next month". **Anyone can create one and give it to anyone.**
+
+## Adding a to-do
+- **Quick:** type in the box at the top of \`To-dos\` and press **Enter**. Change **Me** to a colleague's name to give it to them, and pick the priority.
+- **Full:** press \`New to-do\` to also add details, a client, a custom due time and people to **keep informed**.
+
+## When it's due (the SLA)
+Every to-do has a **due time**. Either you pick a date and time, or it comes from the **SLA for its priority**:
+
+- **Urgent** — due 4 hours after it's created
+- **High** — 24 hours
+- **Normal** — 2 days
+- **Low** — 5 days
+
+Admins can change these hours in \`Settings\` → **To-do SLA**. If you change the priority of an SLA to-do, its due time moves with it.
+
+## Who is told what
+- **Given a to-do** → the assignee gets a notification and pop-up straight away.
+- **Nearly due** → the assignee is reminded (in the last quarter of the time, at most 2 hours before).
+- **SLA missed** → the assignee and the person who gave it are told.
+- **A day overdue** → it's **escalated** to managers (roles with *See & manage everyone's to-dos*).
+- **Done** → the person who gave it (and anyone kept informed) is told, with "on time" or "after the due time".
+- **Comments** → everyone on the to-do is told; use **@name** to call someone in.
+
+## Working on one
+Open a to-do to see the details, due time and history. Use \`Start\`, \`Waiting\` (stuck on someone else) and \`Mark done\`, or tick the circle in the list. Add a **checklist** of steps, and write updates in **Discussion & history** — every status, due-time and reassignment change is recorded there too.
+
+## The list
+- Tabs: **Assigned to me**, **I gave others** (what you're waiting on), **Following**, and **Everyone** for managers.
+- To-dos are grouped into **Overdue**, **Due today**, **Next 7 days** and **Later**. Tick **Show done** to see finished ones.
+- The cards show your open and overdue to-dos, what you're waiting on, and the **on-time rate**.
+- **To-dos** also has a red count in the menu and a tab in the phone tab bar, and **My to-dos** shows on the dashboard.
+
+## Who sees what
+You see to-dos you created, were given or follow. Roles with *See & manage everyone's to-dos* (Administrator by default) see all of them and can change any.`
+  },
+  {
     id: 'notifications', cat: 'daily', title: 'Notifications, pop-ups and @mentions',
     summary: 'How you are alerted about approvals and mentions, and how to clear them.',
     body: `

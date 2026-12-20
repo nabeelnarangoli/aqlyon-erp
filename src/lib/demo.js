@@ -4,7 +4,7 @@ import { QUOTE_TERMS, PROPOSAL_INTRO, CLIENT_RESPONSIBILITIES, PROPOSAL_EXCLUSIO
 // database triggers/RPCs from supabase/schema.sql, on sample data kept in localStorage.
 // Only used when the app is built with VITE_DEMO=1.
 
-const KEY = 'aqlyon-erp-demo-v16'
+const KEY = 'aqlyon-erp-demo-v17'
 const SKEY = 'aqlyon-erp-demo-session'
 // same "Remember me" rule as the real app: remembered → localStorage, otherwise this browser session only
 const sessStore = () => { try { return localStorage.getItem('aqlyon-remember') !== '0' ? localStorage : sessionStorage } catch { return sessionStorage } }
@@ -96,6 +96,31 @@ const DEFAULTS = {
 function notify(user, title, body, link, kind = 'info', ref = null) {
   if (!user || user === uid()) return
   T('notifications').push({ id: uuid(), user_id: user, title, body, link, kind, actor_id: uid(), ref_id: ref, read: false, created_at: nowISO() })
+}
+// to-dos (mirrors todo_before / todo_after / todo_sla_sweep in schema.sql)
+const notifyTo = (user, title, body, link, kind, ref) => { if (user && T('profiles').some((p) => p.id === user && p.active)) T('notifications').push({ id: uuid(), user_id: user, title, body, link, kind, actor_id: null, ref_id: ref, read: false, created_at: nowISO() }) }
+const slaFor = (pr) => Number((settings()?.todo_sla_hours || {})[pr || 'normal'] ?? { urgent: 4, high: 24, normal: 48, low: 120 }[pr || 'normal'])
+const nameOf = (id) => T('profiles').find((p) => p.id === id)?.full_name
+const fmtDue = (iso) => new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit' })
+const todoNote = (t, body) => T('todo_comments').push({ id: uuid(), todo_id: t.id, author_id: uid(), body, kind: 'activity', created_at: nowISO() })
+function todoSweep() {
+  const now = Date.now(); let n = 0
+  T('todos').forEach((r) => {
+    if (['done', 'cancelled'].includes(r.status)) return
+    const due = new Date(r.due_at).getTime(), link = `/todos/${r.id}`
+    if (!r.due_soon_sent && due > now && due - now <= Math.min(2 * 36e5, (due - new Date(r.created_at).getTime()) / 4)) { notifyTo(r.assignee_id, `Due soon ⏰ ${r.code}`, `${r.title} — due ${fmtDue(r.due_at)}`, link, 'sla', r.id); r.due_soon_sent = true; n++ }
+    if (!r.breach_sent && due <= now) {
+      notifyTo(r.assignee_id, `SLA missed · ${r.code}`, `${r.title} — was due ${fmtDue(r.due_at)}`, link, 'sla', r.id)
+      if (r.created_by !== r.assignee_id) notifyTo(r.created_by, `Overdue · ${r.code}`, `${r.title} (${nameOf(r.assignee_id) || '—'})`, link, 'sla', r.id)
+      r.breach_sent = r.due_soon_sent = true; n++
+    }
+    if (!r.escalated && due <= now - 24 * 36e5) {
+      T('profiles').filter((p) => p.active && permsOf(p.id).some((x) => x === '*' || x === 'todos.all') && p.id !== r.assignee_id && p.id !== r.created_by)
+        .forEach((p) => notifyTo(p.id, `Escalated · ${r.code} is a day overdue`, `${r.title} — ${nameOf(r.assignee_id) || 'unassigned'}`, link, 'sla', r.id))
+      r.escalated = true; n++
+    }
+  })
+  return n
 }
 const clearApproval = (ref) => T('notifications').forEach((n) => { if (n.ref_id === ref && n.kind === 'approval') n.read = true })
 const usersWithPerm = (...want) => T('profiles').filter((p) => { const r = T('roles').find((x) => x.id === p.role_id); return p.active && r && (r.permissions.includes('*') || want.some((w) => r.permissions.includes(w))) }).map((p) => p.id)
@@ -193,6 +218,15 @@ function jobCalc(r) {
 function beforeInsert(table, r) {
   const st = settings()
   if (table === 'client_jobs') { if (r.invoice_id) throw new Error('New jobs cannot be billed directly'); jobCalc(r) }
+  if (table === 'todos') {
+    if (!String(r.title || '').trim()) throw new Error('Write what needs to be done')
+    r.code = 'TD-' + String(seq('todo')).padStart(4, '0')
+    r.created_by ||= uid(); r.assignee_id ||= r.created_by; r.priority ||= 'normal'; r.status ||= 'open'; r.watchers ||= []; r.checklist ||= []
+    r.created_at ||= nowISO(); r.updated_at = r.created_at
+    if (!r.due_at) { r.sla_hours = slaFor(r.priority); r.due_at = new Date(new Date(r.created_at).getTime() + r.sla_hours * 36e5).toISOString() } else r.sla_hours = null
+    Object.assign(r, { due_soon_sent: false, breach_sent: false, escalated: false, started_at: r.status === 'in_progress' ? nowISO() : null, completed_at: null })
+  }
+  if (table === 'todo_comments') { r.kind ||= 'comment'; r.author_id ||= uid() }
   if (table === 'social_kpis') kpiFill(r)
   if (table === 'content_posts') postResults(r)
   if (table === 'invoices') { if (!r.number) r.number = `${st.invoice_prefix}-${String(r.issue_date).slice(0, 4)}-${String(seq('invoice')).padStart(4, '0')}`; totals(r) }
@@ -218,6 +252,15 @@ function afterInsert(table, r) {
   if (table === 'query_replies') { const qq = T('queries').find((x) => x.id === r.query_id); if (qq) mentions(r.body, `query: ${qq.subject}`, `/queries/${qq.id}`) }
   if (table === 'queries') mentions(r.body, `query: ${r.subject}`, `/queries/${r.id}`)
   if (table === 'design_tasks') notify(r.assignee_id, 'New design task assigned', `${r.code} · ${r.title}`, `/tasks/${r.id}`)
+  if (table === 'todos') {
+    const link = `/todos/${r.id}`
+    if (r.assignee_id !== r.created_by) notify(r.assignee_id, `New to-do from ${nameOf(uid()) || 'a colleague'} · ${r.code}`, `${r.title} — due ${fmtDue(r.due_at)}${['high', 'urgent'].includes(r.priority) ? ' · ' + r.priority.toUpperCase() : ''}`, link, 'todo', r.id)
+    ;(r.watchers || []).forEach((w) => w !== r.assignee_id && notify(w, `You’re following ${r.code}`, r.title, link, 'info', r.id))
+  }
+  if (table === 'todo_comments' && r.kind === 'comment') {
+    const t = T('todos').find((x) => x.id === r.todo_id)
+    if (t) { [...new Set([t.created_by, t.assignee_id, ...(t.watchers || [])])].forEach((u) => notify(u, `${nameOf(uid()) || 'Someone'} commented on ${t.code}`, r.body.slice(0, 160), `/todos/${t.id}`, 'info', t.id)); mentions(r.body, t.code, `/todos/${t.id}`) }
+  }
   if (table === 'task_proofs') {
     const t = T('design_tasks').find((x) => x.id === r.task_id)
     if (t && ['todo', 'in_progress', 'revision'].includes(t.status)) setTaskStatus(t, 'internal_review')
@@ -255,6 +298,26 @@ function afterUpdate(table, old, r) {
   if (['leads', 'clients', 'design_tasks', 'queries', 'content_posts'].includes(table)) r.updated_at = nowISO()
   if (table === 'invoices' || table === 'quotations') totals(r)
   if (table === 'client_jobs') jobCalc(r)
+  if (table === 'todos') {
+    r.updated_at = nowISO()
+    if (r.priority !== old.priority && r.due_at === old.due_at && old.sla_hours != null) { r.sla_hours = slaFor(r.priority); r.due_at = new Date(new Date(r.created_at).getTime() + r.sla_hours * 36e5).toISOString() }
+    else if (r.due_at !== old.due_at && r.sla_hours === old.sla_hours) r.sla_hours = null
+    if (r.due_at !== old.due_at) Object.assign(r, { due_soon_sent: false, breach_sent: false, escalated: false })
+    if (r.status === 'in_progress' && !r.started_at) r.started_at = nowISO()
+    if (r.status === 'done' && old.status !== 'done') r.completed_at = nowISO()
+    if (!['done', 'cancelled'].includes(r.status) && ['done', 'cancelled'].includes(old.status)) r.completed_at = null
+    const link = `/todos/${r.id}`
+    if (r.assignee_id !== old.assignee_id) { notify(r.assignee_id, `${nameOf(uid()) || 'Someone'} gave you ${r.code}`, `${r.title} — due ${fmtDue(r.due_at)}`, link, 'todo', r.id); todoNote(r, `Reassigned to ${nameOf(r.assignee_id) || '—'}`) }
+    if (r.status !== old.status) {
+      todoNote(r, `Status: ${old.status.replace('_', ' ')} → ${r.status.replace('_', ' ')}`)
+      if (r.status === 'done') {
+        notify(r.created_by, `Done ✓ ${r.code}`, `${r.title}${new Date(r.completed_at) > new Date(r.due_at) ? ' (after the due time)' : ' (on time)'}`, link, 'info', r.id)
+        ;(r.watchers || []).forEach((w) => notify(w, `Done ✓ ${r.code}`, r.title, link, 'info', r.id))
+        T('notifications').forEach((n) => { if (n.ref_id === r.id && ['todo', 'sla'].includes(n.kind)) n.read = true })
+      } else if (['done', 'cancelled'].includes(old.status)) notify(r.assignee_id, `Reopened · ${r.code}`, r.title, link, 'todo', r.id)
+    }
+    if (r.due_at !== old.due_at && !['done', 'cancelled'].includes(r.status)) { notify(r.assignee_id, `Due time changed · ${r.code}`, `${r.title} — now due ${fmtDue(r.due_at)}`, link, 'todo', r.id); todoNote(r, `Due time changed to ${fmtDue(r.due_at)}`) }
+  }
   if (table === 'invoices' && r.status === 'cancelled' && old.status !== 'cancelled') T('client_jobs').forEach((j) => { if (j.invoice_id === r.id) j.invoice_id = null })
   if (table === 'content_posts' && old.results !== r.results) postResults(r)
   if (table === 'social_kpis') kpiFill(r)
@@ -341,6 +404,8 @@ function visible(table, rows) {
   }
   // passwords never leave the 'database' except through credential_reveal
   if (table === 'client_credentials') return rows.map(({ secret, secret_notes, ...r }) => ({ ...r, has_password: !!secret, has_secret_notes: !!secret_notes }))
+  if (table === 'todos') return hasPerm('todos.all') ? rows : rows.filter((r) => r.created_by === me || r.assignee_id === me || (r.watchers || []).includes(me))
+  if (table === 'todo_comments') { const ok = new Set(visible('todos', T('todos')).map((t) => t.id)); return rows.filter((r) => ok.has(r.todo_id)) }
   if (table === 'staff_pay') return hasPerm('team.manage') ? rows : rows.filter((r) => r.user_id === me)
   if (table === 'notifications') return rows.filter((r) => r.user_id === me)
   if (table === 'queries') return rows.filter((r) => hasPerm('*') && permsOf(me).includes('*') || r.from_user === me || r.to_user === me || (r.to_role_id && r.to_role_id === myRoleId()))
@@ -532,6 +597,7 @@ function rpc(name, a) {
         return { data: { invoice_id: fin.id, number: fin.number, client_id: cid, total: fin.total, paid: fin.amount_paid }, error: null }
       } finally { currentUser = prev }
     }
+    if (name === 'todo_sla_sweep') { const n = todoSweep(); persist(); return { data: n, error: null } }
     if (name === 'credential_save' || name === 'credential_reveal' || name === 'credential_delete') {
       const me = uid()
       const enc = (t) => (t ? 'enc:' + btoa(unescape(encodeURIComponent(t))) : null), dec = (t) => (t ? decodeURIComponent(escape(atob(t.slice(4)))) : null)
@@ -737,7 +803,7 @@ function seed() {
   db.settings = [{ id: 1, company_name: 'Aqlyon Brand Management', address: 'First Floor, Muhyiddin Building, behind Municipal Shopping Complex, Koyilandy, Keralam 673305, India',
     phone: '+91 70341 42256', email: 'hello@aqlyondm.com', website: 'www.aqlyondm.com', currency: 'INR', invoice_prefix: 'AQB-INV', quote_prefix: 'AQB-QT', po_prefix: 'AQB-PO', task_prefix: 'DT',
     bank_details: 'Aqlyon Brand Management\nYour Bank, Koyilandy branch\nA/c XXXX XXXX 1234\nIFSC XXXX0001234', upi_id: 'aqlyonbrand@upi',
-    invoice_terms: 'Payment due within 7 days of invoice date. Thank you for your business!', default_max_revisions: 2, approval_hours: 24,
+    invoice_terms: 'Payment due within 7 days of invoice date. Thank you for your business!', default_max_revisions: 2, approval_hours: 24, todo_sla_hours: { urgent: 4, high: 24, normal: 48, low: 120 },
     quote_terms: QUOTE_TERMS, proposal_intro: PROPOSAL_INTRO, client_responsibilities: CLIENT_RESPONSIBILITIES, proposal_exclusions: PROPOSAL_EXCLUSIONS, proposal_acceptance: PROPOSAL_ACCEPTANCE }]
   const prev = currentUser
   const as = (id) => { currentUser = db.profiles.find((p) => p.id === id) }
@@ -893,6 +959,23 @@ function seed() {
   K(xmart, 'Facebook', 0, [[null, null, 0, 17, null, null, 0, null], [null, 1, 11, 52, null, 47, 1, 30.7], [null, 4, 1, 1, 0, 29, 2, null]])
   as(d1)
   rpc('walkin_sale', { p_name: 'Rasheed K', p_phone: '9847012345', p_items: [{ description: 'Visiting card design', qty: 1, rate: 800 }, { description: 'Printing 100 nos', qty: 1, rate: 450 }], p_discount: 50, p_paid: 1000, p_method: 'Cash' })
+  {
+    // to-dos: a mix of due soon, overdue and done, across people
+    const H = 36e5, at = (h) => new Date(Date.now() + h * H).toISOString()
+    const mb0 = T('clients').find((c) => c.name.startsWith('Malabar'))
+    as(ad)
+    ins('todos', { title: 'Collect the new menu photos from Malabar Bakes', assignee_id: mk, priority: 'high', client_id: mb0?.id, description: 'Owner said they’ll be ready after 4 pm. Bring them on the pen drive.', watchers: [d1], created_at: at(-20), due_at: at(4) })
+    ins('todos', { title: 'Renew the Adobe Creative Cloud subscription', assignee_id: fn, priority: 'urgent', created_at: at(-6), checklist: [{ text: 'Check the card on file', done: true }, { text: 'Pay & download invoice', done: false }] })
+    ins('todos', { title: 'Book the studio for Saturday’s product shoot', assignee_id: d1, priority: 'normal', created_at: at(-60) })
+    as(mk)
+    ins('todos', { title: 'Send me the final Onam carousel files (PSD + PNG)', assignee_id: d2, priority: 'high', created_at: at(-30), due_at: at(-3) })
+    ins('todos', { title: 'Call Star Health about next month’s posts', assignee_id: mk, priority: 'normal', created_at: at(-2) })
+    const doneT = ins('todos', { title: 'Upload last week’s reels to the client Drive', assignee_id: d1, priority: 'low', created_at: at(-50) })
+    as(d1); if (doneT) new Query('todos').update({ status: 'done' }).eq('id', doneT.id).exec()
+    as(fn)
+    ins('todos', { title: 'Share GST invoices for October with the accountant', assignee_id: ad, priority: 'normal', created_at: at(-40) })
+    todoSweep()
+  }
   as(ad)
   {
     const mb = T('clients').find((c) => c.name.startsWith('Malabar'))

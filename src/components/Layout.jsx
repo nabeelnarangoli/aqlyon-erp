@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard, Target, Building2, PhoneCall, Megaphone, Palette, CalendarDays, MessagesSquare,
-  FileText, FileSignature, Wallet, Receipt, BarChart3, Users, Settings, LogOut, Bell, Menu, Clock, CheckCheck, Truck, Store, ShoppingBag, TrendingUp, BadgeCheck, AtSign, X, HelpCircle, Briefcase, Search, Home
+  FileText, FileSignature, Wallet, Receipt, BarChart3, Users, Settings, LogOut, Bell, Menu, Clock, CheckCheck, Truck, Store, ShoppingBag, TrendingUp, BadgeCheck, AtSign, X, HelpCircle, Briefcase, Search, Home, ListTodo, AlarmClock
 } from 'lucide-react'
 import { useAuth } from '../lib/auth'
 import { supabase, q, DEMO } from '../lib/supabase'
@@ -19,6 +19,7 @@ const NAV = [
     { to: '/', label: 'Dashboard', icon: LayoutDashboard, perm: [], end: true },
     { to: '/approvals', label: 'Approvals', icon: BadgeCheck, perm: [], badge: 'approvals', hot: true },
     { to: '/walkin', label: 'Walk-in sale', icon: ShoppingBag, perm: [] },
+    { to: '/todos', label: 'To-dos', icon: ListTodo, perm: [], badge: 'todos' },
     { to: '/jobs', label: 'On-demand jobs', icon: Briefcase, perm: [] }
   ] },
   { group: 'CRM', items: [
@@ -64,9 +65,16 @@ export default function Layout() {
     document.addEventListener('keydown', k); return () => document.removeEventListener('keydown', k)
   }, [])
 
+  // SLA reminders for to-dos: the database sends them; this nudges it every 5 minutes while the ERP is open
+  // (pg_cron does the same on the server when it's switched on)
+  useEffect(() => {
+    const sweep = () => { try { const last = Number(localStorage.getItem('todo-sweep') || 0); if (Date.now() - last < 5 * 60000) return; localStorage.setItem('todo-sweep', String(Date.now())) } catch { /* private mode */ }
+      supabase.rpc('todo_sla_sweep').then(() => {}, () => {}) }
+    sweep(); const i = setInterval(sweep, 5 * 60000); return () => clearInterval(i)
+  }, [])
   const counts = useData(async () => {
     const uid = user.id
-    const [tasks, queries, fups, apProofs, apPosts, apRev] = await Promise.all([
+    const [tasks, queries, fups, apProofs, apPosts, apRev, todos] = await Promise.all([
       has('tasks.work') && !has('tasks.manage', 'tasks.review')
         ? supabase.from('design_tasks').select('id', { count: 'exact', head: true }).eq('assignee_id', uid).in('status', ['todo', 'in_progress', 'revision'])
         : supabase.from('design_tasks').select('id', { count: 'exact', head: true }).in('status', ['internal_review']),
@@ -76,9 +84,10 @@ export default function Layout() {
         : Promise.resolve({ count: 0 }),
       has('tasks.review') ? supabase.from('design_tasks').select('id', { count: 'exact', head: true }).eq('status', 'internal_review') : Promise.resolve({ count: 0 }),
       has('calendar.manage') ? supabase.from('content_posts').select('id', { count: 'exact', head: true }).eq('status', 'internal_review') : Promise.resolve({ count: 0 }),
-      has('tasks.work') ? supabase.from('design_tasks').select('id', { count: 'exact', head: true }).eq('status', 'revision').eq('assignee_id', uid) : Promise.resolve({ count: 0 })
+      has('tasks.work') ? supabase.from('design_tasks').select('id', { count: 'exact', head: true }).eq('status', 'revision').eq('assignee_id', uid) : Promise.resolve({ count: 0 }),
+      supabase.from('todos').select('id', { count: 'exact', head: true }).eq('assignee_id', uid).in('status', ['open', 'in_progress', 'waiting'])
     ])
-    return { tasks: tasks.count || 0, queries: queries.count || 0, followups: fups.count || 0, approvals: (apProofs.count || 0) + (apPosts.count || 0) + (apRev.count || 0) }
+    return { tasks: tasks.count || 0, queries: queries.count || 0, followups: fups.count || 0, approvals: (apProofs.count || 0) + (apPosts.count || 0) + (apRev.count || 0), todos: todos.count || 0 }
   }, [loc.pathname], {})
 
   return (
@@ -135,8 +144,8 @@ function TabBar({ counts, onMenu }) {
   const items = [
     { to: '/', label: 'Home', icon: Home, end: true },
     { to: '/approvals', label: 'Approvals', icon: BadgeCheck, n: counts.approvals },
-    tasks ? { to: '/tasks', label: 'Tasks', icon: Palette, n: counts.tasks } : { to: '/walkin', label: 'Walk-in', icon: ShoppingBag },
-    has('calendar.view', 'calendar.manage') ? { to: '/calendar', label: 'Calendar', icon: CalendarDays } : { to: '/queries', label: 'Queries', icon: MessagesSquare, n: counts.queries }
+    { to: '/todos', label: 'To-dos', icon: ListTodo, n: counts.todos },
+    tasks ? { to: '/tasks', label: 'Design', icon: Palette, n: counts.tasks } : has('calendar.view', 'calendar.manage') ? { to: '/calendar', label: 'Calendar', icon: CalendarDays } : { to: '/walkin', label: 'Walk-in', icon: ShoppingBag }
   ]
   return (
     <nav className="tabbar no-print">
@@ -248,7 +257,7 @@ function Notifications() {
   )
 }
 
-const KIND = { approval: { icon: BadgeCheck, tone: 'amber', label: 'Approval' }, mention: { icon: AtSign, tone: 'blue', label: 'Mention' } }
+const KIND = { approval: { icon: BadgeCheck, tone: 'amber', label: 'Approval' }, mention: { icon: AtSign, tone: 'blue', label: 'Mention' }, todo: { icon: ListTodo, tone: 'green', label: 'To-do' }, sla: { icon: AlarmClock, tone: 'red', label: 'SLA' } }
 function KindIcon({ kind }) {
   const k = KIND[kind] || { icon: Bell, tone: 'slate' }
   return <span className={`stat-icon tone-${k.tone}`} style={{ width: 28, height: 28, borderRadius: 8 }}><k.icon size={14} /></span>

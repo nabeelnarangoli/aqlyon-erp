@@ -1801,6 +1801,199 @@ grant execute on function public.credential_save(uuid, uuid, text, text, text, t
 grant execute on function public.credential_reveal(uuid) to authenticated;
 grant execute on function public.credential_delete(uuid) to authenticated;
 
+-- ---------------------------------------------------------------------
+-- 10l. TO-DOS (general tasks anyone can give anyone) with SLA
+--   Each to-do has a due time: picked by the person creating it, or set from
+--   the SLA for its priority (settings.todo_sla_hours). The assignee is told
+--   when it's given, it's nearly due, and when the SLA is missed; the creator
+--   is told when it's done or missed; managers (todos.all) are told when it is
+--   still open a day after the SLA. todo_sla_sweep() sends the timed alerts:
+--   it runs every 10 minutes with pg_cron if that's switched on, and whenever
+--   someone has the ERP open.
+-- ---------------------------------------------------------------------
+alter table public.settings add column if not exists todo_sla_hours jsonb not null default '{"urgent": 4, "high": 24, "normal": 48, "low": 120}';
+
+create sequence if not exists public.todo_seq start 1;
+create table if not exists public.todos (
+  id            uuid primary key default gen_random_uuid(),
+  code          text unique,
+  title         text not null check (length(trim(title)) > 0),
+  description   text,
+  priority      text not null default 'normal' check (priority in ('low','normal','high','urgent')),
+  status        text not null default 'open' check (status in ('open','in_progress','waiting','done','cancelled')),
+  created_by    uuid default auth.uid() references public.profiles(id) on delete set null,
+  assignee_id   uuid references public.profiles(id) on delete set null,
+  watchers      uuid[] not null default '{}',
+  client_id     uuid references public.clients(id) on delete set null,
+  due_at        timestamptz,
+  sla_hours     numeric,                       -- set when the due time came from the SLA, null for a custom due time
+  checklist     jsonb not null default '[]',   -- [{ text, done }]
+  started_at    timestamptz,
+  completed_at  timestamptz,
+  due_soon_sent boolean not null default false,
+  breach_sent   boolean not null default false,
+  escalated     boolean not null default false,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+create index if not exists idx_todos_assignee on public.todos(assignee_id, status, due_at);
+create index if not exists idx_todos_creator on public.todos(created_by, status);
+create index if not exists idx_todos_open_due on public.todos(due_at) where status not in ('done','cancelled');
+
+create table if not exists public.todo_comments (
+  id         uuid primary key default gen_random_uuid(),
+  todo_id    uuid not null references public.todos(id) on delete cascade,
+  author_id  uuid default auth.uid() references public.profiles(id) on delete set null,
+  body       text not null,
+  kind       text not null default 'comment' check (kind in ('comment','activity')),
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_todo_comments on public.todo_comments(todo_id, created_at);
+
+create or replace function public.todo_sla_for(p text) returns numeric
+language sql stable security definer set search_path = public as $$
+  select coalesce((select (todo_sla_hours ->> coalesce(p, 'normal'))::numeric from public.settings where id = 1),
+                  case p when 'urgent' then 4 when 'high' then 24 when 'low' then 120 else 48 end)
+$$;
+
+-- notification without the "not to yourself" rule (alerts from the SLA sweep)
+create or replace function public.notify_to(uid uuid, t text, b text, l text, k text, ref uuid default null) returns void
+language sql security definer set search_path = public as $$
+  insert into public.notifications(user_id, title, body, link, kind, ref_id)
+  select uid, t, b, l, coalesce(k, 'info'), ref where uid is not null and exists (select 1 from public.profiles where id = uid and active);
+$$;
+
+create or replace function public.todo_before() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    new.code := 'TD-' || lpad(nextval('public.todo_seq')::text, 4, '0');
+    new.created_by := coalesce(new.created_by, auth.uid());
+    new.assignee_id := coalesce(new.assignee_id, new.created_by);   -- no assignee = a personal to-do
+    if new.due_at is null then
+      new.sla_hours := public.todo_sla_for(new.priority);
+      new.due_at := now() + make_interval(secs => new.sla_hours * 3600);
+    else
+      new.sla_hours := null;
+    end if;
+    if new.status = 'in_progress' then new.started_at := now(); end if;
+    return new;
+  end if;
+  new.updated_at := now();
+  -- priority changed on an SLA-timed to-do → move the due time with it
+  if new.priority is distinct from old.priority and new.due_at is not distinct from old.due_at and old.sla_hours is not null then
+    new.sla_hours := public.todo_sla_for(new.priority);
+    new.due_at := old.created_at + make_interval(secs => new.sla_hours * 3600);
+  elsif new.due_at is distinct from old.due_at and new.sla_hours is not distinct from old.sla_hours then
+    new.sla_hours := null;                 -- someone picked a custom due time
+  end if;
+  if new.due_at is distinct from old.due_at then
+    new.due_soon_sent := false; new.breach_sent := false; new.escalated := false;
+  end if;
+  if new.status = 'in_progress' and new.started_at is null then new.started_at := now(); end if;
+  if new.status = 'done' and old.status <> 'done' then new.completed_at := now(); end if;
+  if new.status not in ('done','cancelled') and old.status in ('done','cancelled') then new.completed_at := null; end if;
+  return new;
+end $$;
+drop trigger if exists trg_todo_before on public.todos;
+create trigger trg_todo_before before insert or update on public.todos for each row execute function public.todo_before();
+
+create or replace function public.todo_after() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare me text := (select full_name from public.profiles where id = auth.uid());
+        link text := '/todos/' || new.id;
+        due text := to_char(new.due_at at time zone 'Asia/Kolkata', 'DD Mon, HH12:MI AM');
+        w uuid;
+begin
+  if tg_op = 'INSERT' then
+    if new.assignee_id is distinct from new.created_by then
+      perform public.notify_kind(new.assignee_id, 'New to-do from ' || coalesce(me, 'a colleague') || ' · ' || new.code,
+        new.title || ' — due ' || due || case when new.priority in ('high','urgent') then ' · ' || upper(new.priority) else '' end, link, 'todo', new.id);
+    end if;
+    foreach w in array new.watchers loop
+      if w is distinct from new.assignee_id then perform public.notify_kind(w, 'You’re following ' || new.code, new.title, link, 'info', new.id); end if;
+    end loop;
+    return new;
+  end if;
+  if new.assignee_id is distinct from old.assignee_id then
+    perform public.notify_kind(new.assignee_id, coalesce(me, 'Someone') || ' gave you ' || new.code, new.title || ' — due ' || due, link, 'todo', new.id);
+    insert into public.todo_comments(todo_id, body, kind) values (new.id, 'Reassigned to ' || coalesce((select full_name from public.profiles where id = new.assignee_id), '—'), 'activity');
+  end if;
+  if new.status is distinct from old.status then
+    insert into public.todo_comments(todo_id, body, kind) values (new.id, 'Status: ' || replace(old.status, '_', ' ') || ' → ' || replace(new.status, '_', ' '), 'activity');
+    if new.status = 'done' then
+      perform public.notify_kind(new.created_by, 'Done ✓ ' || new.code, new.title || case when new.completed_at > new.due_at then ' (after the due time)' else ' (on time)' end, link, 'info', new.id);
+      foreach w in array new.watchers loop perform public.notify_kind(w, 'Done ✓ ' || new.code, new.title, link, 'info', new.id); end loop;
+      update public.notifications set read = true where ref_id = new.id and kind in ('todo','sla') and not read;
+    elsif old.status in ('done','cancelled') then
+      perform public.notify_kind(new.assignee_id, 'Reopened · ' || new.code, new.title, link, 'todo', new.id);
+    end if;
+  end if;
+  if new.due_at is distinct from old.due_at and new.status not in ('done','cancelled') then
+    perform public.notify_kind(new.assignee_id, 'Due time changed · ' || new.code, new.title || ' — now due ' || due, link, 'todo', new.id);
+    insert into public.todo_comments(todo_id, body, kind) values (new.id, 'Due time changed to ' || due, 'activity');
+  end if;
+  return new;
+end $$;
+drop trigger if exists trg_todo_after on public.todos;
+create trigger trg_todo_after after insert or update on public.todos for each row execute function public.todo_after();
+
+-- comments: tell everyone on the to-do (and @mentions)
+create or replace function public.todo_comment_after() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare t public.todos; me text := (select full_name from public.profiles where id = auth.uid()); u uuid;
+begin
+  if new.kind <> 'comment' then return new; end if;
+  select * into t from public.todos where id = new.todo_id;
+  for u in select distinct x from unnest(array[t.created_by, t.assignee_id] || t.watchers) x where x is not null loop
+    perform public.notify_kind(u, coalesce(me, 'Someone') || ' commented on ' || t.code, left(new.body, 160), '/todos/' || t.id, 'info', t.id);
+  end loop;
+  perform public.notify_mentions(new.body, t.code, '/todos/' || t.id);
+  return new;
+end $$;
+drop trigger if exists trg_todo_comment_after on public.todo_comments;
+create trigger trg_todo_comment_after after insert on public.todo_comments for each row execute function public.todo_comment_after();
+
+-- timed SLA alerts; safe to run any number of times
+create or replace function public.todo_sla_sweep() returns int
+language plpgsql security definer set search_path = public as $$
+declare r public.todos; n int := 0; u uuid; late text;
+begin
+  -- nearly due: the last quarter of the time, at most 2 hours before
+  for r in select * from public.todos where status not in ('done','cancelled') and not due_soon_sent and due_at > now()
+             and due_at - now() <= least(interval '2 hours', (due_at - created_at) / 4) for update skip locked loop
+    perform public.notify_to(r.assignee_id, 'Due soon ⏰ ' || r.code, r.title || ' — due ' || to_char(r.due_at at time zone 'Asia/Kolkata', 'HH12:MI AM'), '/todos/' || r.id, 'sla', r.id);
+    update public.todos set due_soon_sent = true where id = r.id; n := n + 1;
+  end loop;
+  -- SLA missed: assignee and creator
+  for r in select * from public.todos where status not in ('done','cancelled') and not breach_sent and due_at <= now() for update skip locked loop
+    perform public.notify_to(r.assignee_id, 'SLA missed · ' || r.code, r.title || ' — was due ' || to_char(r.due_at at time zone 'Asia/Kolkata', 'DD Mon, HH12:MI AM'), '/todos/' || r.id, 'sla', r.id);
+    if r.created_by is distinct from r.assignee_id then
+      perform public.notify_to(r.created_by, 'Overdue · ' || r.code, r.title || ' (' || coalesce((select full_name from public.profiles where id = r.assignee_id), '—') || ')', '/todos/' || r.id, 'sla', r.id);
+    end if;
+    update public.todos set breach_sent = true, due_soon_sent = true where id = r.id; n := n + 1;
+  end loop;
+  -- still open a day after the SLA: escalate to managers
+  for r in select * from public.todos where status not in ('done','cancelled') and not escalated and due_at <= now() - interval '24 hours' for update skip locked loop
+    late := (select full_name from public.profiles where id = r.assignee_id);
+    for u in select x from public.users_with_perm('todos.all') x where x is distinct from r.assignee_id and x is distinct from r.created_by loop
+      perform public.notify_to(u, 'Escalated · ' || r.code || ' is a day overdue', r.title || ' — ' || coalesce(late, 'unassigned'), '/todos/' || r.id, 'sla', r.id);
+    end loop;
+    update public.todos set escalated = true where id = r.id; n := n + 1;
+  end loop;
+  return n;
+end $$;
+grant execute on function public.todo_sla_sweep() to authenticated;
+
+-- every 10 minutes when pg_cron is available (Supabase: Database → Extensions → pg_cron)
+do $$ begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    perform cron.unschedule(jobid) from cron.job where jobname = 'todo-sla-sweep';
+    perform cron.schedule('todo-sla-sweep', '*/10 * * * *', 'select public.todo_sla_sweep()');
+  end if;
+exception when others then raise notice 'pg_cron schedule skipped: %', sqlerrm;
+end $$;
+
 -- every money movement in one place (in = client payments, out = supplier payments + expenses)
 create or replace view public.v_money_movements with (security_invoker = true) as
 select p.id, p.paid_on as on_date, 'in'::text as direction, 'Client payment'::text as kind, p.amount, p.method, p.reference, p.note,
@@ -1921,7 +2114,7 @@ do $$ declare t text; begin
   foreach t in array array['roles','staff_pay','profiles','settings','services','leads','clients','packages','interactions','projects',
     'design_tasks','task_proofs','task_comments','time_logs','queries','query_replies','content_posts','approval_links',
     'quotations','invoices','payments','expenses','notifications','activity_log',
-    'suppliers','supplier_bills','supplier_bill_allocations','supplier_payments','reimbursements','social_kpis','client_jobs','client_credentials','credential_access_log'] loop
+    'suppliers','supplier_bills','supplier_bill_allocations','supplier_payments','reimbursements','social_kpis','client_jobs','client_credentials','credential_access_log','todos','todo_comments'] loop
     execute format('alter table public.%I enable row level security', t);
   end loop;
 end $$;
@@ -2022,6 +2215,18 @@ create policy p_qr_ins on public.query_replies for insert to authenticated
 -- content calendar & client approval links
 create policy p_kpi_read  on public.social_kpis for select to authenticated using (public.has_perm('calendar.view', 'calendar.manage', 'clients.view', 'clients.manage', 'reports.content'));
 create policy p_kpi_write on public.social_kpis for all to authenticated using (public.has_perm('calendar.manage', 'clients.manage')) with check (public.has_perm('calendar.manage', 'clients.manage'));
+-- to-dos: you see what you created, were given or follow; managers (todos.all) see all
+create policy p_todo_read on public.todos for select to authenticated
+  using (public.has_perm('todos.all') or created_by = auth.uid() or assignee_id = auth.uid() or auth.uid() = any(watchers));
+create policy p_todo_ins on public.todos for insert to authenticated with check (public.is_staff() and created_by = auth.uid());
+create policy p_todo_upd on public.todos for update to authenticated
+  using (public.has_perm('todos.all') or created_by = auth.uid() or assignee_id = auth.uid())
+  with check (public.has_perm('todos.all') or created_by = auth.uid() or assignee_id = auth.uid() or auth.uid() = any(watchers));
+create policy p_todo_del on public.todos for delete to authenticated using (public.has_perm('todos.all') or created_by = auth.uid());
+create policy p_todoc_read on public.todo_comments for select to authenticated using (exists (select 1 from public.todos t where t.id = todo_id));
+create policy p_todoc_ins on public.todo_comments for insert to authenticated
+  with check (author_id = auth.uid() and kind = 'comment' and exists (select 1 from public.todos t where t.id = todo_id));
+create policy p_todoc_del on public.todo_comments for delete to authenticated using (author_id = auth.uid() and kind = 'comment');
 -- client logins: list (never the passwords) for credentials.view / manage; changes only through credential_save/delete
 create policy p_cred_read on public.client_credentials for select to authenticated using (public.has_perm('credentials.view', 'credentials.manage'));
 create policy p_credlog_read on public.credential_access_log for select to authenticated using (public.has_perm('team.manage', 'credentials.manage'));

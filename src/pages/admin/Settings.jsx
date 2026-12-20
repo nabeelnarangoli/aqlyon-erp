@@ -24,10 +24,11 @@ export default function Settings() {
 
 function Company() {
   const { settings, refresh } = useAuth()
-  const [f, set] = useForm(settings || {})
+  const [f, set, setF] = useForm(settings || {})
   const [busy, run] = useAction()
   const save = (e) => { e.preventDefault(); run(async () => {
     const p = { ...f, default_max_revisions: Number(f.default_max_revisions ?? 2), approval_hours: Number(f.approval_hours || 24), updated_at: new Date().toISOString() }
+    if (f.todo_sla_hours) p.todo_sla_hours = Object.fromEntries(Object.entries({ urgent: 4, high: 24, normal: 48, low: 120, ...f.todo_sla_hours }).map(([k, v]) => [k, Math.max(0.5, Number(v) || 0.5)]))
     delete p.id
     await q(supabase.from('settings').update(p).eq('id', 1)); refresh()
   }, 'Settings saved') }
@@ -57,6 +58,16 @@ function Company() {
           <div className="form">
             <Field label="Revisions included by default per task" hint="Your proposal says 2 per creative"><Input type="number" step="any" min="0" value={f.default_max_revisions} onChange={set('default_max_revisions')} /></Field>
             <Field label="Client approval window (hours)" hint="Shown on the client approval page"><Input type="number" step="any" min="1" value={f.approval_hours ?? 24} onChange={set('approval_hours')} /></Field>
+          </div>
+        </Card>
+        <Card title="To-do SLA (hours until due, by priority)">
+          <p className="small muted" style={{ marginTop: 0 }}>A new to-do is due this many hours after it’s created, unless the person picks a due time. The assignee is reminded near the end, and told — with the creator — when it’s missed. Managers (roles with “See & manage everyone’s to-dos”) are told when it’s a day late.</p>
+          <div className="form">
+            {[['urgent', 'Urgent'], ['high', 'High'], ['normal', 'Normal'], ['low', 'Low']].map(([k, l]) => (
+              <Field key={k} label={l} hint={k === 'normal' ? '48 = 2 days' : k === 'low' ? '120 = 5 days' : undefined}>
+                <Input type="number" step="any" min="0.5" value={(f.todo_sla_hours || {})[k] ?? ''} onChange={(e) => setF((s) => ({ ...s, todo_sla_hours: { urgent: 4, high: 24, normal: 48, low: 120, ...(s.todo_sla_hours || {}), [k]: e.target.value } }))} />
+              </Field>
+            ))}
           </div>
         </Card>
         <div className="row" style={{ justifyContent: 'flex-end' }}><Button type="submit" loading={busy}>Save settings</Button></div>

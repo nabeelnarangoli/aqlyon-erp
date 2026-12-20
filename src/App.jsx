@@ -11,6 +11,7 @@ import SetupNeeded from './pages/SetupNeeded'
 const Approvals = lazy(() => import('./pages/Approvals'))
 const Help = lazy(() => import('./pages/Help'))
 const Jobs = lazy(() => import('./pages/Jobs'))
+const Todos = lazy(() => import('./pages/Todos'))
 const WorkReport = lazy(() => import('./pages/reports/WorkReport'))
 const Dashboard = lazy(() => import('./pages/Dashboard'))
 const Leads = lazy(() => import('./pages/crm/Leads'))
@@ -97,6 +98,8 @@ function Gate() {
           <Route path="finance/invoices/:id" element={<InvoiceView kind="invoice" />} />
           <Route path="walkin" element={<WalkIn />} />
           <Route path="jobs" element={<Jobs />} />
+          <Route path="todos" element={<Todos />} />
+          <Route path="todos/:id" element={<Todos />} />
           <Route path="finance/quotations" element={<Guard perm={['quotations.view', 'quotations.manage']}><Quotations /></Guard>} />
           <Route path="finance/quotations/:id" element={<Guard perm={['quotations.view', 'quotations.manage']}><InvoiceView kind="quote" /></Guard>} />
           <Route path="finance/payments" element={<Guard perm={['payments.manage']}><Payments /></Guard>} />

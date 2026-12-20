@@ -10,6 +10,7 @@ import { useAuth } from '../lib/auth'
 import { TASK_STATUSES, LEAD_STAGES, POST_STATUSES } from '../lib/constants'
 import { money, compact, date, dueLabel, daysFrom, monthStart, monthEnd, todayISO, addDays, hours, pct, toISO } from '../lib/format'
 import { Stat, Card, Badge, StatusBadge, Member, Loading, Empty, Button, Progress, Avatar } from '../components/ui'
+import { MyTodosCard } from './Todos'
 import { monthly } from './crm/Clients'
 
 export default function Dashboard() {
@@ -33,6 +34,7 @@ export default function Dashboard() {
         </div>
       </div>
       <ApprovalsBanner />
+      <MyTodosCard />
       {isAdmin ? <AdminDash /> : <>
         {has('leads.manage', 'tasks.manage', 'tasks.review') && <MarketerDash />}
         {has('tasks.work') && !has('tasks.manage') && <DesignerDash />}
