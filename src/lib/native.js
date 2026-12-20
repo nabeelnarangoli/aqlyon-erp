@@ -16,12 +16,14 @@ export const siteOrigin = () => SITE || window.location.origin
 export const apiUrl = (name) => `${SITE}/api/${name}`
 
 /* ---------- staying signed in: the sign-in is kept in the app's own storage ---------- */
-let prefs
-const Preferences = async () => (prefs ||= (await import('@capacitor/preferences')).Preferences)
+// Keep the module, never the plugin itself: a Capacitor plugin object answers every property,
+// including "then", so returning it from an async function makes the await hang forever.
+let prefsModule
+const prefs = async () => (prefsModule ||= await import('@capacitor/preferences'))
 export const nativeAuthStorage = {
-  getItem: async (key) => (await (await Preferences()).get({ key })).value,
-  setItem: async (key, value) => { await (await Preferences()).set({ key, value }) },
-  removeItem: async (key) => { await (await Preferences()).remove({ key }) }
+  getItem: async (key) => (await (await prefs()).Preferences.get({ key })).value,
+  setItem: async (key, value) => { await (await prefs()).Preferences.set({ key, value }) },
+  removeItem: async (key) => { await (await prefs()).Preferences.remove({ key }) }
 }
 
 /* ---------- printing and saving files ---------- */
